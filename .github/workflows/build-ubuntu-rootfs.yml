@@ -83,13 +83,20 @@ jobs:
             ROOTFS_MB="$(sudo du -sm "${ROOTFS}" | awk '{print $1}')"
             FILE_COUNT="$(sudo find "${ROOTFS}" | wc -l)"
             INODES="$((FILE_COUNT + 65536))"
-            INODE_OVERHEAD_MB="$(( (INODES * 128) / (1024 * 1024) + 32 ))"
+            INODE_OVERHEAD_MB="$(( (INODES * 256) / (1024 * 1024) + 48 ))"
+            if [ "$((ROOTFS_MB + INODE_OVERHEAD_MB))" -gt 1940 ]; then
+              echo "ERROR: rootfs + inode overhead ($((ROOTFS_MB + INODE_OVERHEAD_MB)) MiB) exceeds safe GitHub Release 2 GiB asset budget" >&2
+              exit 1
+            fi
             IMG_MB="$((ROOTFS_MB + INODE_OVERHEAD_MB + EXTRA_MB))"
+            if [ "${IMG_MB}" -gt 1980 ]; then
+              IMG_MB=1980
+            fi
 
             local EXT2_PATH="${OUT_DIR}/${OUT_NAME}.ext2"
             echo "Packing ${OUT_NAME}: rootfs=${ROOTFS_MB} MiB, files=${FILE_COUNT} -> ${IMG_MB} MiB ext2"
             truncate -s "${IMG_MB}M" "${EXT2_PATH}"
-            sudo mke2fs -t ext2 -E revision=0 -b 4096 -N "${INODES}" -d "${ROOTFS}" -F "${EXT2_PATH}"
+            sudo mke2fs -t ext2 -m 0 -b 4096 -N "${INODES}" -d "${ROOTFS}" -F "${EXT2_PATH}"
             sudo chown "$(id -u):$(id -g)" "${EXT2_PATH}"
             e2fsck -fy "${EXT2_PATH}" || true
 
@@ -97,7 +104,7 @@ jobs:
             sudo rm -rf "${WORKDIR}"
           }
 
-          pack_ext2 "strataos-ubuntu-resolute-lxqt:latest" "ubuntu_26_04_lxqt_wayland_amd64" 256 "yes"
+          pack_ext2 "strataos-ubuntu-resolute-lxqt:latest" "ubuntu_26_04_lxqt_wayland_amd64" 160 "yes"
           pack_ext2 "strataos-alpine-schoolsafe:latest" "alpine_schoolsafe_amd64" 64 "no"
 
           cd "${OUT_DIR}"

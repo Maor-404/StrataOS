@@ -34,12 +34,15 @@ FORBIDDEN_PREFIXES = (
 )
 
 KEEP_LOCALES = {"en", "en_us", "en_gb", "c", "c.utf-8", "locale.alias"}
+VIRTUAL_ROOT_DIRS = {"proc", "sys", "dev", "run"}
 
 
 def get_dir_size(root: Path) -> int:
     total = 0
-    for dirpath, _, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dp = Path(dirpath)
+        if dp == root:
+            dirnames[:] = [d for d in dirnames if d not in VIRTUAL_ROOT_DIRS]
         for fname in filenames:
             fp = dp / fname
             try:
@@ -187,10 +190,14 @@ def optimize_rootfs(rootfs: Path, dry_run: bool = False) -> dict[str, int | list
         tmp_dir = rootfs / tmp_rel
         if tmp_dir.is_dir():
             for child in list(tmp_dir.iterdir()):
+                if child.name in {".X11-unix", "optimize_rootfs.py"}:
+                    continue
                 reclaimed_bytes += remove_path(child, dry_run)
 
     for dirpath, dirnames, _ in os.walk(rootfs, followlinks=False):
         dp = Path(dirpath)
+        if dp == rootfs:
+            dirnames[:] = [d for d in dirnames if d not in VIRTUAL_ROOT_DIRS]
         if "__pycache__" in dirnames:
             cache_dir = dp / "__pycache__"
             reclaimed_bytes += remove_path(cache_dir, dry_run)

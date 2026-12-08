@@ -15,7 +15,8 @@ RUN apk add --no-cache \
     tmux \
  && rm -rf /var/cache/apk/* /usr/share/man/* /tmp/*
 
-RUN useradd -m -u 1000 -s /bin/bash strata \
+RUN if id -u 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)" || true; fi \
+ && useradd -m -u 1000 -s /bin/bash strata \
  && echo "strata:strata" | chpasswd \
  && mkdir -p /etc/sudoers.d /home/strata \
  && echo "strata ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/strata \

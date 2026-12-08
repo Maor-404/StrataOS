@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8
 
 # Zero-Bloat dpkg / apt configuration (exclude man pages, docs, recommends, and snap/bloat suites)
-RUN mkdir -p /etc/dpkg/dpkg.cfg.d /etc/apt/apt.conf.d /etc/apt/preferences.d \
+RUN mkdir -p /etc/dpkg/dpkg.cfg.d /etc/apt/apt.conf.d /etc/apt/preferences.d /usr/share/qt5 /usr/share/qt6 /usr/share/hunspell \
  && printf 'path-exclude /usr/share/doc/*\npath-include /usr/share/doc/*/copyright\npath-exclude /usr/share/man/*\npath-exclude /usr/share/groff/*\npath-exclude /usr/share/info/*\npath-exclude /usr/share/lintian/*\npath-exclude /usr/share/linda/*\npath-exclude /usr/share/locale/*\npath-include /usr/share/locale/en*\npath-include /usr/share/locale/locale.alias\n' > /etc/dpkg/dpkg.cfg.d/01_nodoc \
  && printf 'APT::Install-Recommends "false";\nAPT::Install-Suggests "false";\n' > /etc/apt/apt.conf.d/99norecommends \
  && printf 'Package: snapd cloud-init plymouth* ubuntu-advantage-tools ubuntu-pro-client libreoffice* firefox* thunderbird* cups*\nPin: release *\nPin-Priority: -1\n' > /etc/apt/preferences.d/00-zero-bloat
@@ -17,7 +17,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     adwaita-qt6 \
     bash \
-    breeze \
     btop \
     ca-certificates \
     curl \
@@ -30,6 +29,7 @@ RUN apt-get update \
     fonts-jetbrains-mono \
     git \
     htop \
+    kde-style-breeze \
     labwc \
     lximage-qt \
     lxqt-archiver \
@@ -43,6 +43,7 @@ RUN apt-get update \
     mpv \
     neovim \
     papirus-icon-theme \
+    passwd \
     pcmanfm-qt \
     procps \
     python3 \
@@ -52,19 +53,20 @@ RUN apt-get update \
     sudo \
     tmux \
     xwayland \
+ && rm -rf /usr/share/icons/ePapirus* /usr/share/icons/Papirus-Light \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Ensure D-Bus machine-id, socket dir, and crisp fontconfig cache
 RUN mkdir -p /var/lib/dbus /run/dbus /tmp/.X11-unix /var/cache/fontconfig \
- && dbus-dbus_id="$(cat /etc/machine-id 2>/dev/null || dbus-uuidgen)" \
- && printf '%s\n' "$dbus_dbus_id" > /etc/machine-id \
+ && dbus-uuidgen --ensure=/etc/machine-id \
  && ln -sf /etc/machine-id /var/lib/dbus/machine-id \
  && chmod 1777 /tmp /tmp/.X11-unix \
  && fc-cache -f
 
 # Create non-root user `strata` (uid 1000, password `strata`, passwordless sudo)
 RUN if id -u 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)" || true; fi \
+ && for g in sudo video input tty; do groupadd -f "$g"; done \
  && useradd -m -u 1000 -s /bin/bash -G sudo,video,input,tty strata \
  && echo "strata:strata" | chpasswd \
  && echo "root:strata" | chpasswd \
