@@ -1,7 +1,7 @@
 /**
  * OPFS Block Cache (`src/vm/opfsCache.ts`)
  *
- * Accelerates CheerpX's `HttpBytesDevice` by caching downloaded `.ext2` blocks inside
+ * Accelerates rootfs streaming by caching downloaded `.ext2` blocks inside
  * Origin Private File System (OPFS) via a dedicated Web Worker (`createSyncAccessHandle()`),
  * protected by `navigator.storage.persist()` and Web Locks (`navigator.locks`) so
  * multiple tabs never corrupt the disk cache and repeat boots start in seconds.
@@ -24,10 +24,14 @@ export interface OpfsCacheInitResult {
   state: OpfsCacheState
 }
 
-const OPFS_WEB_LOCK_NAME = 'strataos-bookworm-opfs-v1'
+const OPFS_WEB_LOCK_NAME = 'strataos-rootfs-opfs-v2'
 export const VIRTUAL_OPFS_PREFIX = '/__strata_opfs__/'
-export const DEFAULT_DEBIAN_IMAGE_URL = '/api/rootfs/debian_bookworm_lxqt.ext2'
-export const DEFAULT_DEBIAN_GZ_URL = '/api/rootfs/debian_bookworm_lxqt.ext2.gz'
+export const DEFAULT_UBUNTU_IMAGE_URL = '/rootfs/ubuntu_26_04_lxqt_wayland_amd64.ext2'
+export const DEFAULT_UBUNTU_GZ_URL = '/rootfs/ubuntu_26_04_lxqt_wayland_amd64.ext2.gz'
+export const ALPINE_SCHOOLSAFE_IMAGE_URL = '/rootfs/alpine_schoolsafe_amd64.ext2'
+export const ALPINE_SCHOOLSAFE_GZ_URL = '/rootfs/alpine_schoolsafe_amd64.ext2.gz'
+export const DEFAULT_DEBIAN_IMAGE_URL = DEFAULT_UBUNTU_IMAGE_URL
+export const DEFAULT_DEBIAN_GZ_URL = DEFAULT_UBUNTU_GZ_URL
 
 interface PendingRpc {
   resolve: (value: unknown) => void
@@ -211,8 +215,12 @@ export class OpfsDiskCache {
   }
 
   public async init(
-    imageUrl = DEFAULT_DEBIAN_IMAGE_URL,
-    gzUrl = DEFAULT_DEBIAN_GZ_URL
+    imageUrl = DEFAULT_UBUNTU_IMAGE_URL,
+    gzUrl = DEFAULT_UBUNTU_GZ_URL,
+    options?: {
+      maxCachedChunks?: number
+      prefetchAllowed?: boolean
+    }
   ): Promise<OpfsCacheInitResult> {
     const [persisted, lockStatus] = await Promise.all([
       this.requestPersistence(),
@@ -226,6 +234,17 @@ export class OpfsDiskCache {
     const canUseOpfs =
       lockStatus === 'exclusive' || lockStatus === 'unsupported'
 
+    const { getMemoryBudgetProfile } = await import('../utils/hardwareProfile')
+    const memProfile = getMemoryBudgetProfile()
+    const computedChunks = Math.max(
+      256,
+      Math.floor((memProfile.opfsChunkCapMiB * 1024 * 1024) / (64 * 1024))
+    )
+    const maxCachedChunks =
+      typeof options?.maxCachedChunks === 'number' && options.maxCachedChunks >= 128
+        ? Math.floor(options.maxCachedChunks)
+        : computedChunks
+
     const res = await this.callWorker<{
       ok: boolean
       status: number
@@ -236,6 +255,8 @@ export class OpfsDiskCache {
       imageUrl,
       gzUrl,
       useOpfs: canUseOpfs,
+      maxCachedChunks,
+      prefetchAllowed: options?.prefetchAllowed ?? true,
     })
 
     this.state = {
@@ -244,7 +265,10 @@ export class OpfsDiskCache {
     }
     this.emit()
 
-    const virtualDiskUrl = `${VIRTUAL_OPFS_PREFIX}debian_bookworm_lxqt.ext2`
+    const fileName =
+      imageUrl.split('/').pop()?.split('?')[0] ||
+      'ubuntu_26_04_lxqt_wayland_amd64.ext2'
+    const virtualDiskUrl = `${VIRTUAL_OPFS_PREFIX}${fileName}`
     if (res.ok) {
       this.installXhrBridge()
       if (!this.flushTimer) {
@@ -261,6 +285,11 @@ export class OpfsDiskCache {
       virtualDiskUrl,
       state: this.getState(),
     }
+  }
+
+  public setPrefetchAllowed(allowed: boolean): void {
+    if (!this.worker) return
+    void this.callWorker({ type: 'setPrefetch', allowed }).catch(() => {})
   }
 
   public readRange(start: number, end: number): Promise<ArrayBuffer> {
@@ -309,8 +338,8 @@ export class OpfsDiskCache {
 
   /**
    * Scoped XMLHttpRequest bridge for `/__strata_opfs__/` virtual disk URLs so
-   * `CheerpX.HttpBytesDevice.create(...)` streams blocks directly from OPFS
-   * `SyncAccessHandle` while leaving all other XHR traffic completely untouched.
+   * block devices stream chunks directly from OPFS `SyncAccessHandle` while
+   * leaving all other XHR traffic completely untouched.
    */
   private installXhrBridge(): void {
     if (this.uninstallXhrBridge) return
@@ -473,7 +502,7 @@ export class OpfsDiskCache {
             this.headersMap.set('accept-ranges', 'bytes')
             this.headersMap.set(
               'etag',
-              diskState.etag || `"strata-bookworm-${diskState.totalSize}"`
+              diskState.etag || `"strata-rootfs-${diskState.totalSize}"`
             )
             this.headersMap.set(
               'last-modified',

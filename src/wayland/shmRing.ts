@@ -215,6 +215,7 @@ export type WaylandCommand =
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+const titleDecodeScratch = new Uint8Array(MAX_INLINE_TITLE_BYTES)
 
 /**
  * Lock-free SPSC Command & Damage Ring Buffer (Guest/Host Producer -> Compositor Worker).
@@ -427,16 +428,15 @@ export class CommandRingBuffer {
       } else if (op === OP_SET_TOPLEVEL) {
         const len = Math.max(0, Math.min(MAX_INLINE_TITLE_BYTES, this.slots[base + 5]))
         const byteBase = (base + 6) * 4
-        // Copy out of SAB because TextDecoder rejects SharedArrayBuffer views
-        const tmp = new Uint8Array(len)
-        tmp.set(this.slotBytes.subarray(byteBase, byteBase + len))
+        // Copy out of SAB into pre-allocated scratch because TextDecoder rejects SharedArrayBuffer views
+        titleDecodeScratch.set(this.slotBytes.subarray(byteBase, byteBase + len))
         onCommand({
           op: OP_SET_TOPLEVEL,
           surfaceId,
           x: this.slots[base + 2],
           y: this.slots[base + 3],
           zIndex: this.slots[base + 4],
-          title: textDecoder.decode(tmp),
+          title: textDecoder.decode(titleDecodeScratch.subarray(0, len)),
         })
       } else if (op === OP_ATTACH_BUFFER) {
         onCommand({

@@ -16,13 +16,13 @@ import { STRATA_CONFIG } from '../strata.config'
 const BOOT_TARGETS: Array<{ id: BootTarget; label: string; desc: string }> = [
   {
     id: 'desktop',
-    label: 'StrataOS — Real Debian 12 Bookworm (LXQt-panel + Openbox X11)',
-    desc: 'Default i386 Debian Bookworm VM via CheerpX JIT + OPFS SyncAccessHandle cache + WebGPU/OffscreenCanvas blitter',
+    label: 'StrataOS — Ubuntu 26.04 LTS 64-Bit Wayland (LXQt 2.3 + labwc)',
+    desc: 'Default 64-bit Ubuntu Resolute Wayland runtime + Rust WASM Supervisor + OPFS SyncAccessHandle cache + WebGPU compositor',
   },
   {
     id: 'tty-recovery',
     label: 'Lightweight CLI Recovery Shell (unkernel Linux 7.3)',
-    desc: 'Fast CLI-only Linux 7.3.4 aarch64 recovery console (/dev/pts/0) loaded on demand without X11 overhead',
+    desc: 'Fast CLI-only Linux 7.3.4 64-bit recovery console (/dev/pts/0) loaded on demand without desktop overhead',
   },
   {
     id: 'uefi-shell',
@@ -31,8 +31,8 @@ const BOOT_TARGETS: Array<{ id: BootTarget; label: string; desc: string }> = [
   },
   {
     id: 'safe-mode',
-    label: 'Debian 12 Bookworm — Clean Overlay Boot',
-    desc: 'Clears the IndexedDB Bookworm overlay (?reset=1) and boots a fresh Debian 12 X11 desktop',
+    label: 'Ubuntu 26.04 / Alpine SchoolSafe — Clean Cache Reset',
+    desc: 'Clears OPFS rootfs blocks (?reset=1) and boots a fresh 64-bit Wayland desktop',
   },
 ]
 
@@ -61,15 +61,15 @@ export const StrataUEFI: React.FC = () => {
 
   // UEFI Shell state
   const [shellHistory, setShellHistory] = useState<string[]>([
-    'StrataUEFI Interactive Shell v2.70 [ Debian 12 Bookworm X11 / unkernel Dual-Boot ]',
+    'StrataUEFI Interactive Shell v2.70 [ Ubuntu 26.04 64-Bit Wayland / unkernel Dual-Boot ]',
     'Mapping table:',
-    '  FS0  : OPFSBlock - Debian 12 Bookworm ext2 (createSyncAccessHandle + Web Locks)',
-    '  FS1  : IDBOverlay - Writable Copy-on-Write Delta (strataos-bookworm-overlay)',
-    '  GPU0 : Display   - OffscreenCanvas Worker + WebGPU Blitter (2D ImageBitmap fallback)',
-    '  BLK1 : Recovery  - unkernel.wasm Linux 7.3.4 CLI Fallback (loaded on demand)',
+    '  FS0  : OPFSBlock - Ubuntu 26.04 / Alpine 64-Bit ext2 (createSyncAccessHandle + Web Locks)',
+    '  FS1  : IDBOverlay - Writable Copy-on-Write Delta (strataos-rootfs-v3)',
+    '  GPU0 : Display   - OffscreenCanvas Worker + WebGPU Compositor (2D Dirty-Rect fallback)',
+    '  BLK1 : Kernel    - unkernel.wasm Linux 7.3.4 64-Bit + Rust SIMD128 Supervisor',
     '  SHM0 : Memory    - Cross-Origin Isolated SharedArrayBuffer',
     '',
-    'Type "help" for available commands or "boot" to launch Debian 12 X11 Desktop.',
+    'Type "help" for available commands or "boot" to launch Ubuntu 26.04 Wayland Desktop.',
   ])
   const [shellInput, setShellInput] = useState('')
   const shellInputRef = useRef<HTMLInputElement | null>(null)
@@ -155,7 +155,7 @@ export const StrataUEFI: React.FC = () => {
         '  nvram    - Inspect persistent UEFI NVRAM variables stored in IndexedDB',
         '  reset    - Reset NVRAM to factory defaults and reboot POST',
         '  setup    - Open StrataUEFI Graphical Setup Utility',
-        '  boot     - Exit UEFI Shell and boot StrataOS v1.0.0 ("Bedrock") Desktop',
+        '  boot     - Exit UEFI Shell and boot Ubuntu 26.04 64-Bit Wayland Desktop',
         '  cls      - Clear terminal screen'
       )
     } else if (cmd === 'cls' || cmd === 'clear') {
@@ -253,7 +253,7 @@ export const StrataUEFI: React.FC = () => {
         <div className="flex items-start justify-between border-b border-white/10 pb-4">
           <div>
             <div className="text-xs uppercase tracking-widest text-cyan-400">
-              Strata Core UEFI Firmware v1.0.0 (Bedrock POST)
+              Strata Core UEFI Firmware v1.0.0 (Ubuntu 26.04 64-Bit Wayland POST)
             </div>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-100">
               {STRATA_CONFIG.releaseTitle}
@@ -496,20 +496,24 @@ export const StrataUEFI: React.FC = () => {
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="text-zinc-400">Primary OS Image:</div>
                 <div className="text-zinc-100 font-semibold">
-                  Debian 12 Bookworm (i386) — Openbox + LXQt-panel X11
+                  Ubuntu 26.04 LTS (64-Bit) — LXQt 2.3 Graphite + labwc Wayland
                 </div>
-                <div className="text-zinc-400">Primary VM Engine:</div>
-                <div className="text-zinc-100">CheerpX x86 Dynamic WebAssembly JIT</div>
+                <div className="text-zinc-400">Supervisor &amp; Kernel:</div>
+                <div className="text-zinc-100">
+                  Rust SIMD128 Supervisor + unkernel.wasm Linux 7.3.4 64-Bit
+                </div>
                 <div className="text-zinc-400">Disk &amp; Cache Layer:</div>
                 <div className="text-emerald-300">
-                  OPFS createSyncAccessHandle() + IDB Overlay (strataos-bookworm-overlay)
+                  OPFS createSyncAccessHandle() + Range SW Shield (strataos-rootfs-v3)
                 </div>
                 <div className="text-zinc-400">Display Pipeline:</div>
                 <div className="text-zinc-100">
-                  OffscreenCanvas Worker + WebGPU Blitter (2D ImageBitmap fallback)
+                  OffscreenCanvas Wayland Compositor + WebGPU WGSL (120Hz+ Uncapped / VSync)
                 </div>
-                <div className="text-zinc-400">CLI Recovery Fallback:</div>
-                <div className="text-zinc-100">unkernel.wasm Linux 7.3.4 aarch64 (on demand)</div>
+                <div className="text-zinc-400">Polyglot Wasm Workers:</div>
+                <div className="text-zinc-100">
+                  Python 3 (Pyodide), C/C++ (YoWASP Clang), Lua 5.4 (Wasmoon)
+                </div>
                 <div className="text-zinc-400">Cross-Origin Isolation:</div>
                 <div className="text-emerald-300">
                   {globalThis.crossOriginIsolated ? 'COOP/COEP Enabled (SharedArrayBuffer)' : 'Disabled'}

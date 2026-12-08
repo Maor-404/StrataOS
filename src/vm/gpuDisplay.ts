@@ -3,14 +3,16 @@
  *
  * - Transfers the full-viewport `<canvas>` to a dedicated Render Worker via
  *   `canvas.transferControlToOffscreen()`.
- * - Exposes a `VirtualKmsSurface` compatible with CheerpX's `cx.setKmsCanvas(...)`
- *   so CheerpX's `putImageData` calls write straight into a `SharedArrayBuffer`
- *   staging buffer (zero main-thread canvas painting!) and the worker blits via
- *   WebGPU (or 2D `ImageBitmap` fallback) at 60fps.
- * - Wires native Pointer Events (`setPointerCapture`) and Fullscreen Keyboard Lock API
- *   (`navigator.keyboard.lock`) so `Alt+Tab`, `Ctrl+W`, and `Super` reach Linux directly.
+ * - Exposes a `VirtualKmsSurface` whose `putImageData` calls write straight into a
+ *   `SharedArrayBuffer` staging buffer with 32-bit dirty-row band tracking (zero
+ *   main-thread canvas painting!) and the worker blits via WebGPU (or 2D `ImageBitmap`
+ *   fallback) at native/120Hz+ or VSync pacing.
+ * - Wires native Pointer Events (`setPointerCapture`), two-finger touch gestures, and
+ *   Fullscreen Keyboard Lock API (`navigator.keyboard.lock`).
  */
 
+import { attachTwoFingerTouchGestures } from '../utils/touchGestures'
+import { supervisorClient } from '../workers/supervisorClient'
 import type { DisplayBackend, GpuDisplayTelemetry } from './gpuDisplay.worker'
 
 export type { DisplayBackend, GpuDisplayTelemetry }
@@ -84,6 +86,8 @@ export class GpuDisplayPipeline {
   private sharedPixels: SharedArrayBuffer | null = null
   private ctrlView: Int32Array | null = null
   private pixelsView: Uint8ClampedArray | null = null
+  private pixelsU32: Uint32Array | null = null
+  private prevU32: Uint32Array | null = null
   private activePointerId: number | null = null
 
   private state: DisplayPipelineState
@@ -138,6 +142,8 @@ export class GpuDisplayPipeline {
           ...msg.snapshot,
         }
         this.emit()
+      } else if (msg.type === 'heartbeat') {
+        supervisorClient.recordHeartbeat('renderer')
       }
     }
 
@@ -155,6 +161,10 @@ export class GpuDisplayPipeline {
 
     this.virtualKmsSurface = this.createVirtualKmsSurface()
     this.bindInputListeners()
+  }
+
+  public setFramePacing(uncapped: boolean): void {
+    this.worker.postMessage({ type: 'setFramePacing', uncapped })
   }
 
   public getState(): DisplayPipelineState {
@@ -178,6 +188,7 @@ export class GpuDisplayPipeline {
 
   private allocateFrameBuffers(width: number, height: number): void {
     const byteLen = width * height * 4
+    this.prevU32 = new Uint32Array(width * height)
     if (
       typeof SharedArrayBuffer === 'function' &&
       globalThis.crossOriginIsolated
@@ -185,13 +196,17 @@ export class GpuDisplayPipeline {
       this.sharedCtrl = new SharedArrayBuffer(16)
       this.sharedPixels = new SharedArrayBuffer(byteLen)
       this.ctrlView = new Int32Array(this.sharedCtrl)
+      this.ctrlView[1] = 0
+      this.ctrlView[2] = height - 1
       this.pixelsView = new Uint8ClampedArray(this.sharedPixels)
+      this.pixelsU32 = new Uint32Array(this.sharedPixels)
       this.state.sharedBufferActive = true
     } else {
       this.sharedCtrl = null
       this.sharedPixels = null
       this.ctrlView = null
       this.pixelsView = null
+      this.pixelsU32 = null
       this.state.sharedBufferActive = false
     }
   }
@@ -226,9 +241,56 @@ export class GpuDisplayPipeline {
       }
     }
 
-    if (this.ctrlView && this.pixelsView && this.pixelsView.byteLength === imageData.data.byteLength) {
-      this.pixelsView.set(imageData.data)
-      Atomics.add(this.ctrlView, 0, 1)
+    if (
+      this.ctrlView &&
+      this.pixelsView &&
+      this.pixelsU32 &&
+      this.prevU32 &&
+      this.pixelsView.byteLength === imageData.data.byteLength
+    ) {
+      const srcU32 = new Uint32Array(
+        imageData.data.buffer,
+        imageData.data.byteOffset,
+        imageData.width * imageData.height
+      )
+      const w = imageData.width
+      const h = imageData.height
+      let dirtyY0 = h
+      let dirtyY1 = -1
+
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * w
+        let rowDirty = false
+        for (let x = 0; x < w; x++) {
+          const idx = rowOff + x
+          if (this.prevU32[idx] !== srcU32[idx]) {
+            rowDirty = true
+            break
+          }
+        }
+        if (rowDirty) {
+          if (y < dirtyY0) dirtyY0 = y
+          dirtyY1 = y
+          const rowSlice = srcU32.subarray(rowOff, rowOff + w)
+          this.prevU32.set(rowSlice, rowOff)
+          this.pixelsU32.set(rowSlice, rowOff)
+        }
+      }
+
+      if (dirtyY1 >= dirtyY0) {
+        // Track accumulated dirty band safely if producer pushes faster than consumer
+        const pendingSeq = Atomics.load(this.ctrlView, 3)
+        if (pendingSeq > 0) {
+          const prevY0 = Atomics.load(this.ctrlView, 1)
+          const prevY1 = Atomics.load(this.ctrlView, 2)
+          dirtyY0 = Math.min(dirtyY0, prevY0)
+          dirtyY1 = Math.max(dirtyY1, prevY1)
+        }
+        Atomics.store(this.ctrlView, 1, dirtyY0)
+        Atomics.store(this.ctrlView, 2, dirtyY1)
+        Atomics.store(this.ctrlView, 3, 1)
+        Atomics.add(this.ctrlView, 0, 1)
+      }
     } else {
       const copy = new Uint8ClampedArray(imageData.data)
       this.worker.postMessage(
@@ -291,8 +353,8 @@ export class GpuDisplayPipeline {
   }
 
   /**
-   * Wire native Pointer Events (`setPointerCapture`) on the visible `<canvas>` and forward
-   * pixel-accurate mouse/touch/focus events to CheerpX's KMS input layer.
+   * Wire native Pointer Events (`setPointerCapture`), two-finger touch gestures,
+   * and Fullscreen Keyboard Lock cleanly into the virtual KMS input layer.
    */
   private bindInputListeners(): void {
     const canvas = this.canvas
@@ -319,7 +381,6 @@ export class GpuDisplayPipeline {
         // ignore synthetic/unsupported capture
       }
 
-      // Focus CheerpX's internal keyboard input surface cleanly
       this.dispatchKmsEvent('click', toSyntheticMouse('click', e))
       this.dispatchKmsEvent('mousedown', toSyntheticMouse('mousedown', e))
     }
@@ -371,6 +432,8 @@ export class GpuDisplayPipeline {
       this.emit()
     }
 
+    const cleanupGestures = attachTwoFingerTouchGestures(canvas)
+
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
     canvas.addEventListener('pointerup', onPointerUp)
@@ -380,6 +443,7 @@ export class GpuDisplayPipeline {
     document.addEventListener('fullscreenchange', onFullscreenChange)
 
     this.cleanupDomListeners.push(
+      cleanupGestures,
       () => canvas.removeEventListener('pointerdown', onPointerDown),
       () => canvas.removeEventListener('pointermove', onPointerMove),
       () => canvas.removeEventListener('pointerup', onPointerUp),

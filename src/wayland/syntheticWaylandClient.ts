@@ -295,14 +295,14 @@ export class SyntheticWaylandClient {
   // Terminal state
   private termFocused = true
   private termLines: string[] = [
-    'StrataOS Wayland Surface Renderer (wl_shm + WebGPU)',
+    'Ubuntu 26.04 LTS Wayland Surface Compositor (wl_shm + WebGPU)',
     '------------------------------------------------------------',
-    'Surface #1: Desktop Wallpaper   [XRGB8888, 0 B/f idle]',
-    'Surface #2: Strata Terminal     [ARGB8888, dirty-rect logs]',
+    'Surface #1: LXQt Graphite Shell [XRGB8888, 0 B/f idle]',
+    'Surface #2: Wayland Terminal    [ARGB8888, dirty-rect logs]',
     'Surface #3: Pointer Painter     [ARGB8888, alpha=90%, drag]',
     '',
-    'Click any titlebar to drag natively at 60fps (0 B upload).',
-    'Type here or switch Idle / 60fps Logs / Burst Stress above.',
+    'Drag any titlebar at 120Hz+ with zero main-thread copy.',
+    'Type "uname" or switch Idle / Stream / Burst stress above.',
   ]
   private termInput = ''
   private cursorVisible = true
@@ -333,8 +333,8 @@ export class SyntheticWaylandClient {
     initialMode: WaylandStressMode = 'stream'
   ) {
     this.transport = transport
-    this.viewportW = Math.max(640, Math.floor(viewportW))
-    this.viewportH = Math.max(480, Math.floor(viewportH))
+    this.viewportW = Math.max(320, Math.floor(viewportW))
+    this.viewportH = Math.max(320, Math.floor(viewportH))
     this.mode = initialMode
   }
 
@@ -365,8 +365,8 @@ export class SyntheticWaylandClient {
   }
 
   public resizeViewport(w: number, h: number): void {
-    const nw = Math.max(640, Math.floor(w))
-    const nh = Math.max(480, Math.floor(h))
+    const nw = Math.max(320, Math.floor(w))
+    const nh = Math.max(320, Math.floor(h))
     if (nw === this.viewportW && nh === this.viewportH) return
     this.viewportW = nw
     this.viewportH = nh
@@ -379,19 +379,71 @@ export class SyntheticWaylandClient {
     this.allocAndDrawWallpaper()
   }
 
-  public resetWindowLayout(): void {
-    if (!this.running) return
-    const cmd = this.transport.commandRing
+  private computeLayout(): {
+    termX: number
+    termY: number
+    termW: number
+    termH: number
+    inspX: number
+    inspY: number
+    inspW: number
+    inspH: number
+  } {
+    const isNarrow = this.viewportW < 768
+    if (isNarrow) {
+      const termW = Math.max(296, this.viewportW - 24)
+      const termH = 310
+      const inspW = Math.max(280, this.viewportW - 24)
+      const inspH = 220
+      return {
+        termX: 12,
+        termY: 108,
+        termW,
+        termH,
+        inspX: 12,
+        inspY: 428,
+        inspW,
+        inspH,
+      }
+    }
     const termX = Math.max(24, Math.min(72, Math.floor(this.viewportW * 0.05)))
-    const termY = Math.max(72, Math.floor(this.viewportH * 0.14))
+    const termY = Math.max(88, Math.floor(this.viewportH * 0.14))
     const inspX = Math.max(
       termX + 180,
       Math.min(this.viewportW - 464, termX + 668)
     )
-    const inspY = Math.max(96, Math.floor(this.viewportH * 0.19))
+    const inspY = Math.max(108, Math.floor(this.viewportH * 0.19))
+    return {
+      termX,
+      termY,
+      termW: 640,
+      termH: 380,
+      inspX,
+      inspY,
+      inspW: 440,
+      inspH: 320,
+    }
+  }
 
-    cmd.setToplevel(this.terminalId, termX, termY, 10, 'StrataOS Wayland Terminal')
-    cmd.setToplevel(this.inspectorId, inspX, inspY, 20, 'wl_pointer Painter (ARGB8888)')
+  public resetWindowLayout(): void {
+    if (!this.running) return
+    const cmd = this.transport.commandRing
+    const layout = this.computeLayout()
+
+    cmd.setToplevel(
+      this.terminalId,
+      layout.termX,
+      layout.termY,
+      10,
+      'Ubuntu 26.04 Wayland Terminal'
+    )
+    cmd.setToplevel(
+      this.inspectorId,
+      layout.inspX,
+      layout.inspY,
+      20,
+      'wl_pointer Painter (ARGB8888)'
+    )
     cmd.commit(this.terminalId)
     cmd.commit(this.inspectorId)
     this.inspNeedsFullRedraw = true
@@ -399,6 +451,7 @@ export class SyntheticWaylandClient {
 
   private initSurfaces(): void {
     const cmd = this.transport.commandRing
+    const layout = this.computeLayout()
 
     // 1. Desktop Wallpaper Surface (XRGB8888, non-draggable, zIndex 0)
     cmd.createSurface(this.wallpaperId)
@@ -406,19 +459,27 @@ export class SyntheticWaylandClient {
       this.wallpaperId,
       SURFACE_FLAG_VISIBLE | SURFACE_FLAG_OPAQUE
     )
-    cmd.setToplevel(this.wallpaperId, 0, 0, 0, 'StrataOS Desktop')
+    cmd.setToplevel(this.wallpaperId, 0, 0, 0, 'Ubuntu 26.04 LXQt Wayland')
     this.allocAndDrawWallpaper()
 
     // 2. Wayland Terminal Surface (ARGB8888, draggable, zIndex 10)
-    const termX = Math.max(24, Math.min(72, Math.floor(this.viewportW * 0.05)))
-    const termY = Math.max(72, Math.floor(this.viewportH * 0.14))
     cmd.createSurface(this.terminalId)
     cmd.setSurfaceFlags(
       this.terminalId,
       SURFACE_FLAG_VISIBLE | SURFACE_FLAG_DRAGGABLE
     )
-    cmd.setToplevel(this.terminalId, termX, termY, 10, 'StrataOS Wayland Terminal')
-    this.terminalBuf = this.transport.shmPool.alloc(640, 380, WL_SHM_FORMAT_ARGB8888)
+    cmd.setToplevel(
+      this.terminalId,
+      layout.termX,
+      layout.termY,
+      10,
+      'Ubuntu 26.04 Wayland Terminal'
+    )
+    this.terminalBuf = this.transport.shmPool.alloc(
+      layout.termW,
+      layout.termH,
+      WL_SHM_FORMAT_ARGB8888
+    )
     this.renderTerminalFull()
     cmd.attachBuffer(
       this.terminalId,
@@ -432,18 +493,23 @@ export class SyntheticWaylandClient {
     cmd.commit(this.terminalId)
 
     // 3. Premultiplied-Alpha Draggable Interactive Painter / Inspector Surface (zIndex 20)
-    const inspX = Math.max(
-      termX + 180,
-      Math.min(this.viewportW - 464, termX + 668)
-    )
-    const inspY = Math.max(96, Math.floor(this.viewportH * 0.19))
     cmd.createSurface(this.inspectorId)
     cmd.setSurfaceFlags(
       this.inspectorId,
       SURFACE_FLAG_VISIBLE | SURFACE_FLAG_DRAGGABLE
     )
-    cmd.setToplevel(this.inspectorId, inspX, inspY, 20, 'wl_pointer Painter (ARGB8888)')
-    this.inspectorBuf = this.transport.shmPool.alloc(440, 320, WL_SHM_FORMAT_ARGB8888)
+    cmd.setToplevel(
+      this.inspectorId,
+      layout.inspX,
+      layout.inspY,
+      20,
+      'wl_pointer Painter (ARGB8888)'
+    )
+    this.inspectorBuf = this.transport.shmPool.alloc(
+      layout.inspW,
+      layout.inspH,
+      WL_SHM_FORMAT_ARGB8888
+    )
     this.renderInspectorFull()
     cmd.attachBuffer(
       this.inspectorId,
@@ -486,9 +552,9 @@ export class SyntheticWaylandClient {
     const strideU32 = alloc.stride >>> 2
     const baseU32 = alloc.offset >>> 2
 
-    // Subtle deep-slate radial gradient + precision 48px Wayland compositor grid
-    const cx = w * 0.35
-    const cy = h * 0.25
+    // Neo #1F1F1F Retro Black radial gradient + subtle 48px Graphite compositor grid
+    const cx = w * 0.5
+    const cy = h * 0.36
     const maxDist = Math.hypot(w, h) * 0.72
     for (let y = 0; y < h; y++) {
       const rowOff = baseU32 + y * strideU32
@@ -497,28 +563,28 @@ export class SyntheticWaylandClient {
       for (let x = 0; x < w; x++) {
         const dx = x - cx
         const t = Math.max(0, 1 - Math.hypot(dx, dy) / maxDist)
-        let r = 10 + Math.round(t * 18)
-        let g = 14 + Math.round(t * 22)
-        let b = 21 + Math.round(t * 36)
+        let r = 24 + Math.round(t * 14)
+        let g = 24 + Math.round(t * 14)
+        let b = 27 + Math.round(t * 16)
         if (isGridY || x % 48 === 0) {
-          r += 7
-          g += 10
-          b += 14
+          r += 5
+          g += 6
+          b += 8
         }
         u32[rowOff + x] = ((255 << 24) | (r << 16) | (g << 8) | b) >>> 0
       }
     }
 
-    // Bottom architectural dock/strip inside wallpaper surface (never re-uploaded when idle)
-    fillRectBgra(u32, alloc, 0, h - 34, w, 34, packPremulBgra(11, 15, 22, 255))
-    fillRectBgra(u32, alloc, 0, h - 34, w, 1, packPremulBgra(34, 44, 60, 255))
+    // Bottom LXQt 2.3 fancymenu dock strip inside wallpaper surface (0 B/f idle)
+    fillRectBgra(u32, alloc, 0, h - 34, w, 34, packPremulBgra(39, 39, 42, 240))
+    fillRectBgra(u32, alloc, 0, h - 34, w, 1, packPremulBgra(56, 189, 248, 120))
     drawTextBgra(
       u32,
       alloc,
-      'STRATAOS WAYLAND SURFACE COMPOSITOR  |  WL_SHM + ATOMICS SPSC + WEBGPU DIRTY-RECT BLITTER',
+      'UBUNTU 26.04 LTS • LXQT 2.3 GRAPHITE • WL_SHM + WEBGPU DIRTY-RECT',
       18,
       h - 21,
-      packPremulBgra(125, 145, 170, 255),
+      packPremulBgra(161, 161, 170, 255),
       1
     )
 
@@ -543,52 +609,59 @@ export class SyntheticWaylandClient {
     drawWindowChrome(
       u32,
       alloc,
-      'STRATAOS WAYLAND TERMINAL (wl_shm ARGB8888)',
+      'UBUNTU 26.04 WAYLAND TERMINAL (wl_shm)',
       packPremulBgra(56, 189, 248, 255),
-      packPremulBgra(12, 16, 23, 248),
+      packPremulBgra(31, 31, 31, 248),
       this.termFocused
     )
 
-    const visibleLines = this.termLines.slice(-17)
+    const promptY = Math.max(210, alloc.height - 38)
+    const maxLines = Math.max(4, Math.floor((promptY - 54) / 16))
+    const maxChars = Math.max(42, Math.floor((alloc.width - 28) / 6))
+    const visibleLines = this.termLines.slice(-maxLines)
     for (let i = 0; i < visibleLines.length; i++) {
       const line = visibleLines[i]
       const y = 46 + i * 16
       const color = line.startsWith('[mode]')
         ? packPremulBgra(56, 189, 248, 255)
         : line.startsWith('strata@')
-          ? packPremulBgra(244, 114, 182, 255)
+          ? packPremulBgra(56, 189, 248, 255)
           : line.startsWith('  >')
             ? packPremulBgra(52, 211, 153, 255)
-            : packPremulBgra(210, 222, 236, 255)
-      drawTextBgra(u32, alloc, line.slice(0, 98), 14, y, color, 1)
+            : packPremulBgra(228, 228, 231, 255)
+      drawTextBgra(u32, alloc, line.slice(0, maxChars), 14, y, color, 1)
     }
 
     this.drawPromptRow(u32, alloc)
   }
 
   private drawPromptRow(u32: Uint32Array, alloc: ShmBufferAllocation): void {
-    const promptY = 342
-    fillRectBgra(u32, alloc, 2, promptY - 4, alloc.width - 4, 24, packPremulBgra(12, 16, 23, 248))
+    const promptY = Math.max(210, alloc.height - 38)
+    fillRectBgra(u32, alloc, 2, promptY - 4, alloc.width - 4, 24, packPremulBgra(31, 31, 31, 248))
     const prefix = 'strata@wayland:~$ '
-    drawTextBgra(u32, alloc, prefix, 14, promptY, packPremulBgra(215, 10, 83, 255), 1)
+    const maxChars = Math.max(12, Math.floor((alloc.width - 36) / 6) - prefix.length)
+    drawTextBgra(u32, alloc, prefix, 14, promptY, packPremulBgra(56, 189, 248, 255), 1)
     drawTextBgra(
       u32,
       alloc,
-      this.termInput.slice(-64),
+      this.termInput.slice(-maxChars),
       14 + prefix.length * 6,
       promptY,
-      packPremulBgra(235, 242, 250, 255),
+      packPremulBgra(244, 244, 245, 255),
       1
     )
     this.drawCursorOnly(u32, alloc)
   }
 
   private getCursorRect(): { x: number; y: number; w: number; h: number } {
-    const prefixLen = 'strata@wayland:~$ '.length
-    const textLen = Math.min(64, this.termInput.length)
+    const alloc = this.terminalBuf
+    const prefix = 'strata@wayland:~$ '
+    const maxChars = alloc ? Math.max(12, Math.floor((alloc.width - 36) / 6) - prefix.length) : 64
+    const textLen = Math.min(maxChars, this.termInput.length)
+    const promptY = alloc ? Math.max(210, alloc.height - 38) : 342
     return {
-      x: 14 + (prefixLen + textLen) * 6 + 2,
-      y: 340,
+      x: 14 + (prefix.length + textLen) * 6 + 2,
+      y: promptY - 2,
       w: 8,
       h: 12,
     }
@@ -604,8 +677,8 @@ export class SyntheticWaylandClient {
       cur.w,
       cur.h,
       this.cursorVisible
-        ? packPremulBgra(215, 10, 83, 255)
-        : packPremulBgra(12, 16, 23, 248)
+        ? packPremulBgra(56, 189, 248, 255)
+        : packPremulBgra(31, 31, 31, 248)
     )
   }
 
@@ -682,7 +755,7 @@ export class SyntheticWaylandClient {
     if (cmd === 'help') {
       this.appendTermLine('  > Commands: help | uname | idle | stream | burst | clear')
     } else if (cmd === 'uname' || cmd === 'uname -a') {
-      this.appendTermLine('  > Linux strataos 6.12-wayland-shm i386/wasm WebGPU Compositor')
+      this.appendTermLine('  > Linux ubuntu-strata 7.3.4-wayland-shm x86_64/wasm64 WebGPU Compositor')
     } else if (cmd === 'idle' || cmd === 'stream' || cmd === 'burst') {
       this.mode = cmd
       this.appendTermLine(`  > Stress mode set to ${cmd.toUpperCase()}`)
@@ -806,6 +879,12 @@ export class SyntheticWaylandClient {
       const alloc = this.terminalBuf
       let committed = false
 
+      const promptY = Math.max(210, alloc.height - 38)
+      const streamRowCount = alloc.height < 350 ? 5 : 8
+      const streamStartY = promptY - streamRowCount * 16 - 10
+      const burstRows = alloc.height < 350 ? 4 : 6
+      const burstStartY = promptY - burstRows * 18 - 10
+
       if (this.termNeedsFullRedraw) {
         this.renderTerminalFull()
         cmd.damageBuffer(this.terminalId, 0, 0, alloc.width, alloc.height)
@@ -816,24 +895,24 @@ export class SyntheticWaylandClient {
         committed = true
       } else if (this.termDirtyPrompt) {
         this.drawPromptRow(u32, alloc)
-        cmd.damageBuffer(this.terminalId, 2, 336, alloc.width - 4, 28)
+        cmd.damageBuffer(this.terminalId, 2, promptY - 6, alloc.width - 4, 28)
         cmd.commit(this.terminalId, nowMs)
         this.termDirtyPrompt = false
         this.termDirtyCursorOnly = false
         committed = true
       } else if (this.mode === 'burst') {
-        // Stress mode: clear previous tiles and draw 12 disjoint 20x10 animated tiles in dedicated zone (y=212..320)
         const prevTick = this.burstTick
         this.burstTick++
-        const bg = packPremulBgra(12, 16, 23, 248)
+        const bg = packPremulBgra(31, 31, 31, 248)
+        const maxSpanX = Math.max(40, alloc.width - 52)
         for (let k = 0; k < 12; k++) {
-          const ty = 212 + (k % 6) * 18
+          const ty = burstStartY + (k % burstRows) * 18
           if (prevTick > 0) {
-            const oldX = 16 + ((k * 49 + prevTick * 4) % (alloc.width - 52))
+            const oldX = 16 + ((k * 49 + prevTick * 4) % maxSpanX)
             fillRectBgra(u32, alloc, oldX, ty, 22, 10, bg)
             cmd.damageBuffer(this.terminalId, oldX, ty, 22, 10)
           }
-          const tx = 16 + ((k * 49 + this.burstTick * 4) % (alloc.width - 52))
+          const tx = 16 + ((k * 49 + this.burstTick * 4) % maxSpanX)
           const hueColor = BRUSH_COLORS[(k + Math.floor(this.burstTick / 6)) % BRUSH_COLORS.length].color
           fillRectBgra(u32, alloc, tx, ty, 22, 10, hueColor)
           cmd.damageBuffer(this.terminalId, tx, ty, 22, 10)
@@ -841,17 +920,17 @@ export class SyntheticWaylandClient {
         cmd.commit(this.terminalId, nowMs)
         committed = true
       } else if (this.mode === 'stream' && nowMs - this.lastLogMs >= 85) {
-        // 60fps-paced live streaming log in clean zone (y=192..320), patching ONLY 1 single 14px row!
         this.lastLogMs = nowMs
         const msg = SAMPLE_WAYLAND_LOGS[this.logSeq % SAMPLE_WAYLAND_LOGS.length]
-        const rowSlot = this.logSeq % 8
-        const rowY = 192 + rowSlot * 16
+        const rowSlot = this.logSeq % streamRowCount
+        const rowY = streamStartY + rowSlot * 16
+        const maxChars = Math.max(36, Math.floor((alloc.width - 28) / 6))
         const line = `[#${String(this.logSeq).padStart(4, '0')}] ${msg}`
-        fillRectBgra(u32, alloc, 12, rowY - 2, alloc.width - 24, 14, packPremulBgra(12, 16, 23, 248))
+        fillRectBgra(u32, alloc, 12, rowY - 2, alloc.width - 24, 14, packPremulBgra(31, 31, 31, 248))
         drawTextBgra(
           u32,
           alloc,
-          line.slice(0, 96),
+          line.slice(0, maxChars),
           14,
           rowY,
           rowSlot % 2 === 0

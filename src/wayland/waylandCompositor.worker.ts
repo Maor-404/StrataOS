@@ -355,6 +355,10 @@ type WorkerInboundMessage =
       timestampMs: number
     }
   | {
+      type: 'setFramePacing'
+      uncapped: boolean
+    }
+  | {
       type: 'nudge'
     }
   | {
@@ -389,7 +393,9 @@ let dragOffsetY = 0
 
 // Dirty-rect upload staging buffer (reused; avoids allocating per frame)
 let dirtyUploadScratch = new Uint8Array(0)
-let dirty2dScratch = new Uint8ClampedArray(0)
+let dirty2dScratch: Uint8ClampedArray<ArrayBuffer> = new Uint8ClampedArray(
+  new ArrayBuffer(0)
+)
 
 // WebGPU state
 let gpuDevice: GpuDeviceLike | null = null
@@ -428,8 +434,19 @@ let fpsWindowFrames = 0
 let fpsWindowStart = performance.now()
 let currentFps = 0
 let lastTelemetryEmitMs = 0
+let lastHeartbeatMs = 0
+let framePacingUncapped = false
+let uncappedPending = false
 let rafId: number | null = null
 let disposed = false
+
+const uncappedChannel = new MessageChannel()
+uncappedChannel.port1.onmessage = () => {
+  uncappedPending = false
+  if (!disposed) {
+    compositorTick()
+  }
+}
 
 function isOpaqueFormat(format: WaylandShmFormat): boolean {
   return format === WL_SHM_FORMAT_XRGB8888 || format === WL_SHM_FORMAT_XBGR8888
@@ -618,7 +635,9 @@ function uploadDirtyRect2d(surf: SurfaceGpuResource, rect: DamageRect): number {
   const pixelCount = rect.width * rect.height
   const byteLen = pixelCount * 4
   if (dirty2dScratch.byteLength < byteLen) {
-    dirty2dScratch = new Uint8ClampedArray(Math.max(byteLen, 64 * 1024))
+    dirty2dScratch = new Uint8ClampedArray(
+      new ArrayBuffer(Math.max(byteLen, 64 * 1024))
+    )
   }
 
   const dst = new Uint8ClampedArray(dirty2dScratch.buffer, 0, byteLen)
@@ -659,7 +678,7 @@ function uploadDirtyRect2d(surf: SurfaceGpuResource, rect: DamageRect): number {
     }
   }
 
-  const imgData = new ImageData(new Uint8ClampedArray(dst), rect.width, rect.height)
+  const imgData = new ImageData(dst, rect.width, rect.height)
   surf.ctx2d.putImageData(imgData, rect.x, rect.y)
   return byteLen
 }
@@ -980,7 +999,9 @@ async function initWebGpu(canvas: OffscreenCanvas): Promise<boolean> {
       adapter.isFallbackAdapter ||
       adapter.info?.isFallbackAdapter ||
       desc.includes('swiftshader') ||
-      desc.includes('llvmpipe')
+      desc.includes('llvmpipe') ||
+      desc.includes('software') ||
+      desc.includes('microsoft basic render')
     ) {
       return false
     }
@@ -1207,7 +1228,7 @@ function renderFrameWebGpu(
     colorAttachments: [
       {
         view: currentView,
-        clearValue: { r: 0.04, g: 0.055, b: 0.075, a: 1.0 },
+        clearValue: { r: 0.122, g: 0.122, b: 0.122, a: 1.0 },
         loadOp: 'clear',
         storeOp: 'store',
       },
@@ -1242,7 +1263,7 @@ function renderFrame2d(sorted: SurfaceGpuResource[], nowMs: number): void {
   mainCtx2d.save()
   mainCtx2d.setTransform(dpr, 0, 0, dpr, 0, 0)
   mainCtx2d.imageSmoothingEnabled = false
-  mainCtx2d.fillStyle = '#0a0e14'
+  mainCtx2d.fillStyle = '#1f1f1f'
   mainCtx2d.fillRect(0, 0, viewportWidth, viewportHeight)
 
   for (let i = 0; i < sorted.length; i++) {
@@ -1308,10 +1329,32 @@ function emitTelemetry(force = false): void {
   self.postMessage({ type: 'telemetry', snapshot })
 }
 
+function scheduleNextTick(hasActiveWork: boolean): void {
+  if (disposed) return
+  if (framePacingUncapped && hasActiveWork) {
+    if (!uncappedPending) {
+      uncappedPending = true
+      uncappedChannel.port2.postMessage(null)
+    }
+    return
+  }
+  if (rafId === null) {
+    rafId = self.requestAnimationFrame(() => {
+      rafId = null
+      compositorTick()
+    })
+  }
+}
+
 function compositorTick(): void {
   if (disposed) return
 
   const nowMs = performance.now()
+  if (nowMs - lastHeartbeatMs >= 1000) {
+    lastHeartbeatMs = nowMs
+    self.postMessage({ type: 'heartbeat', timestampMs: nowMs })
+  }
+
   uploadedBytesThisFrame = 0
   damageRectsThisFrame = 0
   committedSurfacesThisFrame.clear()
@@ -1321,8 +1364,10 @@ function compositorTick(): void {
 
   const hasActiveDamageFlashes =
     showDamageOverlay && activeDamageFlashes.length > 0
+  const hasActiveWork =
+    sceneDirty || hasActiveDamageFlashes || committedSurfacesThisFrame.size > 0
 
-  if (sceneDirty || hasActiveDamageFlashes || committedSurfacesThisFrame.size > 0) {
+  if (hasActiveWork) {
     const sorted = getSortedVisibleSurfaces()
 
     if (backend === 'webgpu') {
@@ -1331,7 +1376,7 @@ function compositorTick(): void {
       renderFrame2d(sorted, nowMs)
     }
 
-    // Immediately emit wl_callback.done (FRAME_DONE) after submit so Wayland clients pace directly to vsync
+    // Immediately emit wl_callback.done (FRAME_DONE) after submit so Wayland clients pace directly to display
     const doneTs = performance.now()
     const doneEpochMs = performance.timeOrigin + doneTs
     if (committedSurfacesThisFrame.size > 0 && eventRing) {
@@ -1376,7 +1421,7 @@ function compositorTick(): void {
     emitTelemetry(false)
   }
 
-  rafId = self.requestAnimationFrame(compositorTick)
+  scheduleNextTick(hasActiveWork || dragSurfaceId > 0)
 }
 
 self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
@@ -1405,9 +1450,7 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       }
       sceneDirty = true
       emitTelemetry(true)
-      if (rafId === null) {
-        rafId = self.requestAnimationFrame(compositorTick)
-      }
+      scheduleNextTick(true)
     })
   } else if (msg.type === 'resize') {
     applyCanvasSize(msg.width, msg.height, msg.dpr)
@@ -1416,6 +1459,9 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
     showDamageOverlay = msg.enabled
     if (!showDamageOverlay) activeDamageFlashes.length = 0
     sceneDirty = true
+  } else if (msg.type === 'setFramePacing') {
+    framePacingUncapped = Boolean(msg.uncapped)
+    scheduleNextTick(framePacingUncapped)
   } else if (msg.type === 'pointer') {
     handlePointerMessage(msg)
   } else if (msg.type === 'wheel') {
@@ -1424,8 +1470,10 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
     handleKeyboardMessage(msg)
   } else if (msg.type === 'nudge') {
     sceneDirty = true
+    scheduleNextTick(true)
   } else if (msg.type === 'dispose') {
     disposed = true
+    uncappedPending = false
     if (rafId !== null) {
       self.cancelAnimationFrame(rafId)
       rafId = null

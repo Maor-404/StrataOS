@@ -1,15 +1,18 @@
 /**
- * Selectable Wayland Compositor Display Backend for StrataOS VM (`src/vm/waylandDisplayBackend.ts`)
+ * Wayland Compositor Display Backend (`src/vm/waylandDisplayBackend.ts`)
  *
- * Bridges CheerpX's `cx.setKmsCanvas(...)` framebuffer updates directly into the
- * lock-free `SharedArrayBuffer` Wayland `wl_shm` + `waylandCompositor.worker.ts`
- * WebGPU compositor using fast 32-bit scanline dirty-band diffing so unchanged
- * desktop regions incur 0 bytes of GPU texture upload.
+ * Bridges virtual framebuffer scanline updates directly into the lock-free
+ * `SharedArrayBuffer` Wayland `wl_shm` + `waylandCompositor.worker.ts` WebGPU
+ * compositor using fast 32-bit dirty-band diffing so unchanged desktop regions
+ * incur 0 bytes of GPU texture upload.
  *
  * Implements the same interface as `GpuDisplayPipeline` (`src/vm/gpuDisplay.ts`)
- * so `RealDebianDesktop` can switch seamlessly between backends (`?display=wayland`).
+ * so desktop targets switch seamlessly between backends (`?display=wayland`).
  */
 
+import { useOsStore } from '../state/osStore'
+import { attachTwoFingerTouchGestures } from '../utils/touchGestures'
+import { supervisorClient } from '../workers/supervisorClient'
 import {
   SURFACE_FLAG_OPAQUE,
   SURFACE_FLAG_VISIBLE,
@@ -108,8 +111,10 @@ export class WaylandDisplayBackend {
       keyboardLockSupported: typeof nav.keyboard?.lock === 'function',
     }
 
-    // Allocate 20 MiB wl_shm SharedArrayBuffer pool (supports up to 4K KMS surfaces)
-    this.transport = createWaylandTransport(20 * 1024 * 1024)
+    // Size wl_shm SharedArrayBuffer pool from Rust Supervisor tier (clamped 8-32 MiB)
+    const supMiB = useOsStore.getState().supervisor.waylandShmPoolMiB || 20
+    const poolBytes = Math.max(8, Math.min(32, supMiB)) * 1024 * 1024
+    this.transport = createWaylandTransport(poolBytes)
     this.state.sharedBufferActive = this.transport.shmPool.isShared
 
     const offscreen = canvas.transferControlToOffscreen()
@@ -141,6 +146,8 @@ export class WaylandDisplayBackend {
           sharedBufferActive: snap.sharedMemoryActive,
         }
         this.emit()
+      } else if (msg.type === 'heartbeat') {
+        supervisorClient.recordHeartbeat('renderer')
       }
     }
 
@@ -164,6 +171,10 @@ export class WaylandDisplayBackend {
     this.bindInputListeners()
   }
 
+  public setFramePacing(uncapped: boolean): void {
+    this.worker.postMessage({ type: 'setFramePacing', uncapped })
+  }
+
   private initRootSurface(w: number, h: number): void {
     const cmd = this.transport.commandRing
     if (!this.surfaceAlloc) {
@@ -172,7 +183,13 @@ export class WaylandDisplayBackend {
         this.rootSurfaceId,
         SURFACE_FLAG_VISIBLE | SURFACE_FLAG_OPAQUE
       )
-      cmd.setToplevel(this.rootSurfaceId, 0, 0, 0, 'Debian 12 KMS Surface')
+      cmd.setToplevel(
+        this.rootSurfaceId,
+        0,
+        0,
+        0,
+        'Ubuntu 26.04 Wayland Surface'
+      )
     } else {
       this.transport.shmPool.free(this.surfaceAlloc)
       this.surfaceAlloc = null
@@ -414,6 +431,8 @@ export class WaylandDisplayBackend {
       this.emit()
     }
 
+    const cleanupGestures = attachTwoFingerTouchGestures(canvas)
+
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
     canvas.addEventListener('pointerup', onPointerUp)
@@ -423,6 +442,7 @@ export class WaylandDisplayBackend {
     document.addEventListener('fullscreenchange', onFullscreenChange)
 
     this.cleanupDomListeners.push(
+      cleanupGestures,
       () => canvas.removeEventListener('pointerdown', onPointerDown),
       () => canvas.removeEventListener('pointermove', onPointerMove),
       () => canvas.removeEventListener('pointerup', onPointerUp),

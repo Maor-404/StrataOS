@@ -16,7 +16,11 @@ type StatusListener = (status: KernelStatus, stage: string) => void
 type DmesgListener = (entries: DmesgEntry[]) => void
 type PackagesListener = (installed: InstalledPackageRecord[]) => void
 type FsListener = (dirPath: string) => void
-type AppActionListener = (action: { type: 'launch' | 'close'; pkgId: string; args?: string[] }) => void
+type AppActionListener = (action: {
+  type: 'launch' | 'close' | 'admin-unlock'
+  pkgId: string
+  args?: string[]
+}) => void
 type TerminalCommandListener = (command: string) => void
 
 class KernelClient {
@@ -70,9 +74,15 @@ class KernelClient {
     )
 
     void this.remote.onAppAction(
-      Comlink.proxy((action: { type: 'launch' | 'close'; pkgId: string; args?: string[] }) => {
-        for (const cb of this.appActionListeners) cb(action)
-      })
+      Comlink.proxy(
+        (action: {
+          type: 'launch' | 'close' | 'admin-unlock'
+          pkgId: string
+          args?: string[]
+        }) => {
+          for (const cb of this.appActionListeners) cb(action)
+        }
+      )
     )
 
     return this.remote

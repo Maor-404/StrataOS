@@ -1,0 +1,136 @@
+name: Build 64-Bit Ubuntu 26.04 Wayland & Alpine SchoolSafe Rootfs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'dockerfiles/**'
+      - 'scripts/optimize_rootfs.py'
+      - '.github/workflows/build-ubuntu-rootfs.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-amd64-rootfs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build 64-Bit Ubuntu 26.04 + LXQt 2.3 Wayland Image (amd64)
+        run: |
+          docker buildx build \
+            --platform=linux/amd64 \
+            --file dockerfiles/ubuntu_resolute_lxqt/Dockerfile \
+            --tag strataos-ubuntu-resolute-lxqt:latest \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --load \
+            .
+
+      - name: Build 64-Bit Alpine SchoolSafe Fallback Image (amd64)
+        run: |
+          docker buildx build \
+            --platform=linux/amd64 \
+            --file dockerfiles/alpine_schoolsafe/Dockerfile \
+            --tag strataos-alpine-schoolsafe:latest \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --load \
+            dockerfiles/alpine_schoolsafe
+
+      - name: Export, Optimize & Pack Bootable 64-Bit Rootfs Images
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq e2fsprogs pigz python3
+
+          OUT_DIR="${GITHUB_WORKSPACE}/release-assets"
+          mkdir -p "${OUT_DIR}"
+
+          pack_ext2() {
+            local IMG_TAG="$1"
+            local OUT_NAME="$2"
+            local EXTRA_MB="$3"
+            local OPTIMIZE="$4"
+
+            local WORKDIR
+            WORKDIR="$(mktemp -d)"
+            local ROOTFS="${WORKDIR}/rootfs"
+            mkdir -p "${ROOTFS}"
+
+            local CID
+            CID="$(docker create --platform=linux/amd64 "${IMG_TAG}")"
+            docker export "${CID}" | sudo tar -xpf - -C "${ROOTFS}"
+            docker rm "${CID}" >/dev/null
+
+            sudo mkdir -p "${ROOTFS}/dev" "${ROOTFS}/dev/pts" "${ROOTFS}/proc" "${ROOTFS}/sys" "${ROOTFS}/run" "${ROOTFS}/data" "${ROOTFS}/tmp/.X11-unix" "${ROOTFS}/home/strata"
+            sudo chmod 1777 "${ROOTFS}/tmp" "${ROOTFS}/tmp/.X11-unix"
+            echo "nameserver 1.1.1.1" | sudo tee "${ROOTFS}/etc/resolv.conf" >/dev/null
+            echo "strataos" | sudo tee "${ROOTFS}/etc/hostname" >/dev/null
+
+            if [ "${OPTIMIZE}" = "yes" ]; then
+              sudo python3 scripts/optimize_rootfs.py --rootfs "${ROOTFS}" --report "${OUT_DIR}/optimize-report.json"
+            fi
+
+            local ROOTFS_MB FILE_COUNT INODES INODE_OVERHEAD_MB IMG_MB
+            ROOTFS_MB="$(sudo du -sm "${ROOTFS}" | awk '{print $1}')"
+            FILE_COUNT="$(sudo find "${ROOTFS}" | wc -l)"
+            INODES="$((FILE_COUNT + 65536))"
+            INODE_OVERHEAD_MB="$(( (INODES * 128) / (1024 * 1024) + 32 ))"
+            IMG_MB="$((ROOTFS_MB + INODE_OVERHEAD_MB + EXTRA_MB))"
+
+            local EXT2_PATH="${OUT_DIR}/${OUT_NAME}.ext2"
+            echo "Packing ${OUT_NAME}: rootfs=${ROOTFS_MB} MiB, files=${FILE_COUNT} -> ${IMG_MB} MiB ext2"
+            truncate -s "${IMG_MB}M" "${EXT2_PATH}"
+            sudo mke2fs -t ext2 -E revision=0 -b 4096 -N "${INODES}" -d "${ROOTFS}" -F "${EXT2_PATH}"
+            sudo chown "$(id -u):$(id -g)" "${EXT2_PATH}"
+            e2fsck -fy "${EXT2_PATH}" || true
+
+            pigz -k -6 "${EXT2_PATH}"
+            sudo rm -rf "${WORKDIR}"
+          }
+
+          pack_ext2 "strataos-ubuntu-resolute-lxqt:latest" "ubuntu_26_04_lxqt_wayland_amd64" 256 "yes"
+          pack_ext2 "strataos-alpine-schoolsafe:latest" "alpine_schoolsafe_amd64" 64 "no"
+
+          cd "${OUT_DIR}"
+          sha256sum *.ext2 *.ext2.gz optimize-report.json > SHA256SUMS.txt
+          ls -lh "${OUT_DIR}"
+
+      - name: Publish 64-Bit Rootfs Assets to GitHub Release (rootfs-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="rootfs-latest"
+          TITLE="StrataOS 64-Bit Ubuntu 26.04 (LXQt 2.3 Wayland) & Alpine SchoolSafe Rootfs"
+          NOTES="Pure 64-bit (amd64) zero-bloat Ubuntu 26.04 Resolute Raccoon + LXQt 2.3 Graphite + labwc Wayland + FancyMenu dock + curated developer/media apps, plus lightweight Alpine SchoolSafe fallback image. Streamed same-origin via /rootfs/* HTTP 206 Range requests and cached in OPFS + Service Worker."
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              release-assets/ubuntu_26_04_lxqt_wayland_amd64.ext2 \
+              release-assets/ubuntu_26_04_lxqt_wayland_amd64.ext2.gz \
+              release-assets/alpine_schoolsafe_amd64.ext2 \
+              release-assets/alpine_schoolsafe_amd64.ext2.gz \
+              release-assets/optimize-report.json \
+              release-assets/SHA256SUMS.txt \
+              --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" \
+              release-assets/ubuntu_26_04_lxqt_wayland_amd64.ext2 \
+              release-assets/ubuntu_26_04_lxqt_wayland_amd64.ext2.gz \
+              release-assets/alpine_schoolsafe_amd64.ext2 \
+              release-assets/alpine_schoolsafe_amd64.ext2.gz \
+              release-assets/optimize-report.json \
+              release-assets/SHA256SUMS.txt \
+              --title "${TITLE}" \
+              --notes "${NOTES}"
+          fi

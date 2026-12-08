@@ -4,22 +4,28 @@
   :root {
     color-scheme: light dark;
 
-    /* Signature Default: Debian Crimson (Lightweight Plasma/LXQt) */
-    --breeze-base: #161317;
-    --breeze-view: #1e1a20;
-    --breeze-header: #27212a;
-    --breeze-header-inactive: #1d1920;
-    --breeze-window-surface: rgba(30, 26, 32, 0.96);
-    --breeze-panel-bg: rgba(24, 20, 26, 0.88);
-    --breeze-panel-solid: #1e1a20;
-    --breeze-popover-bg: rgba(30, 26, 32, 0.96);
-    --breeze-border: rgba(255, 255, 255, 0.09);
-    --breeze-border-strong: rgba(255, 255, 255, 0.16);
-    --breeze-text: #f3eff5;
-    --breeze-text-muted: #a99fae;
+    /* Neo Interface Default: #1F1F1F ("Retro Black") + #27272A/85 Frosted Glass + #38BDF8 Accent */
+    --neo-base: #1f1f1f;
+    --neo-glass: rgba(39, 39, 42, 0.85);
+    --neo-glass-elevated: rgba(39, 39, 42, 0.92);
+    --neo-hairline: rgba(255, 255, 255, 0.08);
+    --neo-accent: #38bdf8;
+
+    --breeze-base: #1f1f1f;
+    --breeze-view: #27272a;
+    --breeze-header: rgba(39, 39, 42, 0.92);
+    --breeze-header-inactive: rgba(32, 32, 35, 0.88);
+    --breeze-window-surface: rgba(39, 39, 42, 0.85);
+    --breeze-panel-bg: rgba(39, 39, 42, 0.85);
+    --breeze-panel-solid: #27272a;
+    --breeze-popover-bg: rgba(39, 39, 42, 0.94);
+    --breeze-border: rgba(255, 255, 255, 0.08);
+    --breeze-border-strong: rgba(255, 255, 255, 0.14);
+    --breeze-text: #f4f4f5;
+    --breeze-text-muted: #a1a1aa;
     --breeze-hover: rgba(255, 255, 255, 0.08);
-    --plasma-accent: #d70a53;
-    --kwin-radius: 7px;
+    --plasma-accent: #38bdf8;
+    --kwin-radius: 12px;
 
     /* Legacy alias compatibility */
     --strata-bg-base: var(--breeze-base);
@@ -40,22 +46,22 @@
     }
   }
 
-  /* Global Theme 2: Strata Obsidian (Titanium + Ice Blue) */
+  /* Global Theme 2: Strata Obsidian (Neo Retro Black + Sky Accent) */
   :root[data-global-theme="strata-obsidian"] {
-    --breeze-base: #0b0d10;
-    --breeze-view: #13171d;
-    --breeze-header: #1a2029;
-    --breeze-header-inactive: #13171d;
-    --breeze-window-surface: rgba(19, 23, 29, 0.96);
-    --breeze-panel-bg: rgba(15, 19, 25, 0.86);
-    --breeze-panel-solid: #13171d;
-    --breeze-popover-bg: rgba(19, 23, 29, 0.96);
-    --breeze-border: rgba(255, 255, 255, 0.09);
-    --breeze-border-strong: rgba(255, 255, 255, 0.16);
-    --breeze-text: #eef2f6;
-    --breeze-text-muted: #94a3b8;
+    --breeze-base: #1f1f1f;
+    --breeze-view: #27272a;
+    --breeze-header: rgba(39, 39, 42, 0.92);
+    --breeze-header-inactive: rgba(32, 32, 35, 0.88);
+    --breeze-window-surface: rgba(39, 39, 42, 0.85);
+    --breeze-panel-bg: rgba(39, 39, 42, 0.85);
+    --breeze-panel-solid: #27272a;
+    --breeze-popover-bg: rgba(39, 39, 42, 0.94);
+    --breeze-border: rgba(255, 255, 255, 0.08);
+    --breeze-border-strong: rgba(255, 255, 255, 0.15);
+    --breeze-text: #f4f4f5;
+    --breeze-text-muted: #a1a1aa;
     --breeze-hover: rgba(255, 255, 255, 0.08);
-    --kwin-radius: 10px;
+    --kwin-radius: 12px;
   }
 
   /* Global Theme 3: LXQt Frost / Breeze Light */
@@ -66,7 +72,7 @@
     --breeze-view: #fcfcfc;
     --breeze-header: #dee0e2;
     --breeze-header-inactive: #e6e8ea;
-    --breeze-window-surface: rgba(246, 247, 248, 0.96);
+    --breeze-window-surface: rgba(246, 247, 248, 0.92);
     --breeze-panel-bg: rgba(245, 246, 247, 0.90);
     --breeze-panel-solid: #eff0f1;
     --breeze-popover-bg: rgba(252, 252, 252, 0.98);
@@ -75,7 +81,7 @@
     --breeze-text: #1b1e20;
     --breeze-text-muted: #586069;
     --breeze-hover: rgba(27, 30, 32, 0.07);
-    --kwin-radius: 7px;
+    --kwin-radius: 12px;
   }
 
   * {
@@ -88,10 +94,13 @@
   #root {
     margin: 0;
     padding: 0;
-    width: 100%;
-    height: 100%;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
     overflow: hidden;
-    background-color: var(--breeze-base);
+    overscroll-behavior: none;
+    background-color: #1f1f1f;
     color: var(--breeze-text);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -106,58 +115,57 @@
   }
 }
 
-/* Auto-contrast foreground against dynamic Plasma/Debian accent (contrast-color + CIE XYZ-D65 RCS fallback) */
+/* Auto-contrast foreground against dynamic Neo/Plasma accent */
 .plasma-accent-fill {
   background-color: var(--plasma-accent);
-  --wcag-y-threshold: 0.17913;
-  --y: max(0, sign(var(--wcag-y-threshold) - y));
-  color: #ffffff;
-  color: color(from var(--plasma-accent) xyz-d65 calc(var(--y) * 0.9505) var(--y) calc(var(--y) * 1.089));
-  color: contrast-color(var(--plasma-accent));
+  color: #090d16;
 }
 
 .plasma-accent-text {
   color: var(--plasma-accent);
 }
 
-/* Controlled Chrome Blur: Floating Plasma Panel, KRunner, Popovers & Drawers only */
+/* Neo Interface Frosted Glass Chrome & Windows (#27272A/85 + blur 16px + 1px hairline) */
+.neo-glass-surface,
 .plasma-panel-blur,
 .strata-chrome-blur {
-  background-color: var(--breeze-panel-bg);
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  background-color: rgba(39, 39, 42, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .plasma-panel-solid {
   background-color: var(--breeze-panel-solid);
 }
 
-/* 96%-opaque Qt/Breeze Window Surface (zero per-window backdrop-filter blur) */
+/* Neo Frosted Glass Window Surface (#27272A/85 + blur(16px) + 1px rgba(255,255,255,0.08)) */
 .strata-window-surface {
-  background-color: var(--breeze-window-surface);
-  border: 1px solid var(--breeze-border);
+  background-color: rgba(39, 39, 42, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   color: var(--breeze-text);
 }
 
 .strata-panel-elevated {
-  background-color: var(--breeze-view);
-  border: 1px solid var(--breeze-border);
+  background-color: rgba(39, 39, 42, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-/* Layered KWin/Openbox shadows + crisp active accent rim */
+/* Layered Neo Window Shadows + crisp #38BDF8 active accent rim */
 .kwin-shadow {
   box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.30),
-    0 10px 26px rgba(0, 0, 0, 0.42);
+    0 4px 12px rgba(0, 0, 0, 0.28),
+    0 16px 40px rgba(0, 0, 0, 0.42);
 }
 
 .kwin-shadow-active {
-  border-color: color-mix(in srgb, var(--plasma-accent) 62%, var(--breeze-border));
+  border-color: rgba(56, 189, 248, 0.42);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--plasma-accent) 36%, transparent),
-    0 0 18px color-mix(in srgb, var(--plasma-accent) 18%, transparent),
-    0 6px 20px rgba(0, 0, 0, 0.44),
-    0 20px 52px rgba(0, 0, 0, 0.65);
+    0 0 0 1px rgba(56, 189, 248, 0.22),
+    0 8px 24px rgba(0, 0, 0, 0.38),
+    0 24px 56px rgba(0, 0, 0, 0.56);
 }
 
 /* LXQt Feather Mode: disables ALL backdrop-filter blur & drop shadows for ultra-fast 60fps on low-end GPUs */
@@ -358,3 +366,14 @@ dialog.strata-dialog::backdrop {
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--plasma-accent) 65%, transparent);
 }
+
+/* Neo Interface (#1F1F1F Retro Black) crisp subtle radial surface depth */
+.neo-retro-canvas {
+  background: radial-gradient(
+    circle at 50% 36%,
+    #262629 0%,
+    #1F1F1F 56%,
+    #18181B 100%
+  );
+}
+

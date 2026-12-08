@@ -9,7 +9,7 @@
  * Also supports native `DecompressionStream('gzip')` full-disk offline hydration.
  */
 
-const OPFS_DIR_NAME = 'strataos-bookworm-v2'
+const OPFS_DIR_NAME = 'strataos-rootfs-v3'
 const DATA_FILE_NAME = 'chunks.data'
 const INDEX_FILE_NAME = 'chunks.index'
 const META_FILE_NAME = 'disk.meta.json'
@@ -67,6 +67,13 @@ type WorkerRequest =
       imageUrl: string
       gzUrl: string
       useOpfs: boolean
+      maxCachedChunks?: number
+      prefetchAllowed?: boolean
+    }
+  | {
+      id: number
+      type: 'setPrefetch'
+      allowed: boolean
     }
   | {
       id: number
@@ -100,6 +107,8 @@ let rootDirHandle: FileSystemDirectoryHandle | null = null
 // Maps chunkIndex -> slotIndex in chunks.data (-1 means not yet cached in OPFS)
 let chunkIndexTable = new Int32Array(0)
 let allocatedSlots = 0
+let maxSlotsCap = 3072 // Default 192 MiB cap (overridden dynamically via navigator.deviceMemory)
+let prefetchAllowed = true
 let meta: StoredDiskMeta | null = null
 
 let warmBoot = false
@@ -270,7 +279,7 @@ async function probeRemoteImage(imageUrl: string): Promise<{
       }
     }
 
-    const etag = res.headers.get('etag') ?? `"strata-bookworm-${totalSize}"`
+    const etag = res.headers.get('etag') ?? `"strata-rootfs-${totalSize}"`
     const lastModified =
       res.headers.get('last-modified') ?? new Date().toUTCString()
 
@@ -299,6 +308,7 @@ function storeChunkInOpfs(chunkId: number, data: Uint8Array): boolean {
   let slot = chunkIndexTable[chunkId]
   const isNewSlot = slot < 0
   if (isNewSlot) {
+    if (allocatedSlots >= maxSlotsCap) return false
     slot = allocatedSlots
   }
 
@@ -594,7 +604,7 @@ async function handleInit(
         !gzType.includes('text/plain') &&
         gzLen >= 512 * 1024
       ) {
-        const etag = gzHead.headers.get('etag') ?? '"strata-bookworm-gz"'
+        const etag = gzHead.headers.get('etag') ?? '"strata-rootfs-gz"'
         const lastModified =
           gzHead.headers.get('last-modified') ?? new Date().toUTCString()
         meta = {
@@ -622,8 +632,8 @@ async function handleInit(
     status,
     error:
       status === 404
-        ? 'Debian 12 Bookworm VM image (debian_bookworm_lxqt.ext2) is still building or not yet published on GitHub Release debian-bookworm-v1.'
-        : `Unable to probe Debian rootfs image (HTTP ${status})`,
+        ? 'Ubuntu 26.04 Wayland 64-bit rootfs (ubuntu_26_04_lxqt_wayland_amd64.ext2) is still building or not yet published on GitHub Release rootfs-latest.'
+        : `Unable to probe 64-bit rootfs image (HTTP ${status})`,
     snapshot: buildTelemetry(),
   }
 }
@@ -676,9 +686,9 @@ async function handleReadRange(
     return buf
   }
 
-  // Coalesce missing chunks with 128 KiB minimum read-ahead
+  // Coalesce missing chunks up to READAHEAD_CHUNKS when Supervisor prefetching is permitted
   const maxChunk = meta.totalChunks - 1
-  if (missLast - missFirst + 1 < READAHEAD_CHUNKS) {
+  if (prefetchAllowed && missLast - missFirst + 1 < READAHEAD_CHUNKS) {
     let ahead = missLast
     while (
       ahead < maxChunk &&
@@ -800,8 +810,15 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   messageQueue = messageQueue.then(async () => {
     try {
       if (req.type === 'init') {
+        if (typeof req.maxCachedChunks === 'number' && req.maxCachedChunks >= 128) {
+          maxSlotsCap = Math.floor(req.maxCachedChunks)
+        }
+        prefetchAllowed = req.prefetchAllowed !== false
         const result = await handleInit(req.imageUrl, req.gzUrl, req.useOpfs)
         self.postMessage({ id: req.id, ok: true, result })
+      } else if (req.type === 'setPrefetch') {
+        prefetchAllowed = Boolean(req.allowed)
+        self.postMessage({ id: req.id, ok: true })
       } else if (req.type === 'readRange') {
         const buffer = await handleReadRange(req.start, req.end)
         self.postMessage(

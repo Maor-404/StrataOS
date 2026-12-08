@@ -25,7 +25,7 @@ import type {
 import { tryOpenChunkedDebianDistro } from './chunkedRootfs'
 import { runWasiCliPackage } from './wasiRunner'
 
-const BATCH_INTERVAL_MS = 16
+const BATCH_INTERVAL_MS = 4
 
 const STARTER_README = `# Welcome to StrataOS (Linux 7.3.4 / unkernel WASM)
 
@@ -120,11 +120,11 @@ class StrataKernelWorker {
   private status: KernelStatus = 'booting'
   private bootStage = 'Initializing WebWorker...'
   private kernelBanner = 'Linux version 7.3.4-unkernel (arch/wasm SMP)'
-  private distroLabel = 'Debian GNU/Linux (StrataOS Bedrock Edition)'
+  private distroLabel = 'Ubuntu 26.04 LTS (StrataOS 64-Bit Wayland Edition)'
   private bootTimeMs = 0
   private runtimeMeta = {
-    activeTheme: 'Debian Crimson',
-    panelMode: 'Plasma Floating',
+    activeTheme: 'Graphite Glass',
+    panelMode: 'Wayland LXQt 2.3',
     featherMode: 'OFF',
     siteUrl: 'https://strata-os.pages.dev',
   }
@@ -140,7 +140,11 @@ class StrataKernelWorker {
   private onPackagesChangedListeners: Array<(installed: InstalledPackageRecord[]) => void> = []
   private onFsChangedListeners: Array<(dirPath: string) => void> = []
   private onAppActionListeners: Array<
-    (action: { type: 'launch' | 'close'; pkgId: string; args?: string[] }) => void
+    (action: {
+      type: 'launch' | 'close' | 'admin-unlock'
+      pkgId: string
+      args?: string[]
+    }) => void
   > = []
 
   private encoder = new TextEncoder()
@@ -231,13 +235,13 @@ class StrataKernelWorker {
         },
       })
 
-      this.setStatus('booting', 'Probing Minimal Debian GNU/Linux rootfs...')
+      this.setStatus('booting', 'Probing Ubuntu 26.04 64-bit / unkernel rootfs...')
       const chunkedDebian = await tryOpenChunkedDebianDistro('/kernel/debian-manifest.json', (m) =>
         this.appendDmesgLine(m)
       )
       this.distroLabel = chunkedDebian
-        ? 'Debian GNU/Linux 13 (Chunked EROFS • StrataOS Bedrock)'
-        : 'Debian GNU/Linux (StrataOS Bedrock Edition)'
+        ? 'Ubuntu 26.04 LTS (StrataOS 64-Bit Wayland EROFS)'
+        : 'Ubuntu 26.04 LTS (StrataOS 64-Bit Wayland Edition)'
 
       this.setStatus('booting', 'Compiling Linux 7.3.4 WASM kernel...')
 
@@ -253,6 +257,9 @@ class StrataKernelWorker {
           __strataget_rpc: async (ctx: HostCommandContext) => {
             return await this.handleStratagetCommandFromGuest(ctx)
           },
+          __strata_cli: async (ctx: HostCommandContext) => {
+            return await this.handleStrataCliFromGuest(ctx)
+          },
         },
         onProgress: (p) => {
           if (p.stage === 'download') {
@@ -263,7 +270,7 @@ class StrataKernelWorker {
           } else if (p.stage === 'instantiate') {
             this.setStatus('booting', 'Instantiating Linux kernel & MMU...')
           } else if (p.stage === 'start') {
-            this.setStatus('booting', 'Mounting Debian filesystems & starting init...')
+            this.setStatus('booting', 'Mounting filesystems & starting 64-bit init...')
           }
         },
         onOutput: (bytes) => {
@@ -285,13 +292,13 @@ class StrataKernelWorker {
         this.setStatus('halted', `Halted (${res.kind})`)
       })
 
-      this.setStatus('booting', 'Provisioning Minimal Debian ext4 mounts, stratafetch & strataget...')
+      this.setStatus('booting', 'Provisioning Ubuntu 26.04 / unkernel ext4 mounts, strata & strataget...')
       this.bootTimeMs = Math.max(1, Math.round(performance.now() - bootT0))
       await this.provisionGuestFilesystem()
       this.bootTimeMs = Math.max(1, Math.round(performance.now() - bootT0))
       await this.syncRuntimeEnv()
 
-      this.setStatus('online', `Debian Linux 7.3.4 Online (${this.bootTimeMs}ms)`)
+      this.setStatus('online', `Ubuntu 26.04 Wayland Kernel Online (${this.bootTimeMs}ms)`)
       this.appendDmesgLine(
         `[strata] ${this.distroLabel} ready in ${this.bootTimeMs}ms.`
       )
@@ -340,7 +347,7 @@ export USER=root
 export LOGNAME=root
 export TERM=xterm-256color
 [ "$PWD" = "/" ] && cd /root
-PS1='\\[\\033[1;31m\\]root@debian-strata\\[\\033[0m\\]:\\[\\033[1;36m\\]\\w\\[\\033[0m\\]# '
+PS1='\\[\\033[1;36m\\]root@strata-ubuntu\\[\\033[0m\\]:\\[\\033[1;34m\\]\\w\\[\\033[0m\\]# '
 EOF
 
 cat << 'EOF' > /usr/local/bin/strataget
@@ -349,27 +356,33 @@ exec /run/kw/bin/__strataget_rpc "$@"
 EOF
 chmod +x /usr/local/bin/strataget
 
+cat << 'EOF' > /usr/local/bin/strata
+#!/bin/sh
+exec /run/kw/bin/__strata_cli "$@"
+EOF
+chmod +x /usr/local/bin/strata
+
 cat << 'EOF' > /etc/os-release
-PRETTY_NAME="Debian GNU/Linux (StrataOS Bedrock Edition)"
-NAME="Debian GNU/Linux"
-VERSION_ID="13"
-VERSION="13 (trixie — StrataOS Bedrock v1.0.0)"
-VERSION_CODENAME=trixie
-ID=debian
+PRETTY_NAME="Ubuntu 26.04 LTS (Resolute Raccoon — StrataOS 64-Bit Wayland)"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+VERSION="26.04 LTS (Resolute Raccoon • StrataOS Wayland)"
+VERSION_CODENAME=resolute
+ID=ubuntu
 ID_LIKE=debian
 HOME_URL="https://strata-os.pages.dev"
 SUPPORT_URL="https://github.com/Maor-404/StrataOS"
 EOF
 
-echo "13.0 (StrataOS Bedrock)" > /etc/debian_version
+echo "26.04 (StrataOS Wayland)" > /etc/debian_version
 `
     await this.vm.exec('/bin/sh', ['-c', bootScript])
 
     const stratafetchScript = [
       '#!/bin/sh',
       'BOOT_TIME_MS="—"',
-      'ACTIVE_THEME="Debian Crimson"',
-      'PANEL_MODE="Plasma Floating"',
+      'ACTIVE_THEME="Graphite Glass"',
+      'PANEL_MODE="Wayland LXQt 2.3"',
       'FEATHER_MODE="OFF"',
       'SITE_URL="https://strata-os.pages.dev"',
       '[ -f /etc/strata/runtime.env ] && . /etc/strata/runtime.env',
@@ -381,25 +394,25 @@ echo "13.0 (StrataOS Bedrock)" > /etc/debian_version
       '[ -z "$DISK_LINE" ] && DISK_LINE="IndexedDB ext4 (persistent)"',
       'PKG_COUNT=$(grep -c \'"installedAt"\' /etc/strata/installed.json 2>/dev/null); [ -z "$PKG_COUNT" ] && PKG_COUNT=0',
       '',
-      "R='\\033[1;31m'",
+      "R='\\033[1;36m'",
       "W='\\033[1;37m'",
       "C='\\033[36m'",
       "D='\\033[90m'",
       "N='\\033[0m'",
       '',
       'printf "\\n"',
-      'printf "  ${R}       _,met\\$\\$\\$\\$\\$gg.          ${W}root@debian-strata${N}\\n"',
-      'printf "  ${R}    ,g\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$\\$P.       ${D}----------------------------------------${N}\\n"',
-      'printf "  ${R}  ,g\\$\\$P\\"     \\"\\"\\"Y\\$\\$.\\".        ${R}OS:${N}       Debian GNU/Linux (StrataOS Bedrock)\\n"',
-      'printf "  ${R} ,\\$\\$P\'              \\`\\$\\$\\$.     ${R}Kernel:${N}   Linux %s (%s)\\n" "$KERNEL_REL" "$ARCH_NAME"',
-      'printf "  ${R}\',\\$\\$P       ,ggs.     \\`\\$\\$b:   ${R}Boot:${N}     %s ms (Browser WebWorker WASM)\\n" "$BOOT_TIME_MS"',
-      'printf "  ${R}\\`d\\$\\$\'     ,\\$P\\"\'   .    \\$\\$\\$    ${R}DE/Shell:${N} Plasma 6 / LXQt (%s)\\n" "$PANEL_MODE"',
-      'printf "  ${R} \\$\\$P      d\\$\'     ,    \\$\\$P    ${R}Theme:${N}    %s (Feather: %s)\\n" "$ACTIVE_THEME" "$FEATHER_MODE"',
-      'printf "  ${R} \\$\\$:      \\$\\$.   -    ,d\\$\\$\'    ${R}Memory:${N}   %s\\n" "$MEM_LINE"',
-      'printf "  ${R} \\$\\$;      Y\\$b._   _,d\\$P\'      ${R}Storage:${N}  %s\\n" "$DISK_LINE"',
-      'printf "  ${R} Y\\$\\$.    \\`.\\`\\"Y\\$\\$\\$\\$P\\"\'         ${R}Packages:${N} %s installed (strataget)\\n" "$PKG_COUNT"',
-      'printf "  ${R} \\`\\$\\$b      \\"-.__              ${R}Live URL:${N} ${C}%s${N}\\n" "$SITE_URL"',
-      'printf "  ${R}  \\`Y\\$\\$                        ${D}StrataOS v1.0.0 Bedrock • Zero Backend${N}\\n"',
+      'printf "  ${R}        .-/+oossssoo+/-.            ${W}root@strata-ubuntu${N}\\n"',
+      'printf "  ${R}    \\`:+ssssssssssssssssss+:\\`        ${D}----------------------------------------${N}\\n"',
+      'printf "  ${R}  -+ssssssssssssssssssyyssss+-      ${R}OS:${N}       Ubuntu 26.04 LTS (64-Bit Wayland)\\n"',
+      'printf "  ${R} .ossssssssssssssssssdMMMNysssso.   ${R}Kernel:${N}   Linux %s (%s)\\n" "$KERNEL_REL" "$ARCH_NAME"',
+      'printf "  ${R} /ssssssssssshdmmNNmmyNMMMMhsssss/  ${R}Boot:${N}     %s ms (Browser WebWorker WASM)\\n" "$BOOT_TIME_MS"',
+      'printf "  ${R} +ssssssssshmydMMMMMMMNddddysssss+  ${R}DE/Shell:${N} %s (labwc + fancymenu)\\n" "$PANEL_MODE"',
+      'printf "  ${R} /sssssssshNMMMyhhyyyyhmNMMMNhssss/ ${R}Theme:${N}    %s (Papirus-Dark)\\n" "$ACTIVE_THEME"',
+      'printf "  ${R} .ssssssssdMMMNhsssssssssshNMMMdss. ${R}Memory:${N}   %s\\n" "$MEM_LINE"',
+      'printf "  ${R} \\`+ssssssshNMMMyhhyyyyhdNMMMNhss+\\` ${R}Storage:${N}  %s\\n" "$DISK_LINE"',
+      'printf "  ${R}   -+ssssssssssssssssssyyyyssss+-   ${R}Packages:${N} %s installed (strataget)\\n" "$PKG_COUNT"',
+      'printf "  ${R}     \\`:+ssssssssssssssssss+:\\`     ${R}Live URL:${N} ${C}%s${N}\\n" "$SITE_URL"',
+      'printf "  ${R}        .-/+oossssoo+/-.            ${D}StrataOS 64-Bit • Zero Backend${N}\\n"',
       'printf "\\n"',
     ].join('\n') + '\n'
 
@@ -577,8 +590,8 @@ echo "13.0 (StrataOS Bedrock)" > /etc/debian_version
       sessionState.pty = pty
 
       const banner = this.encoder.encode(
-        `\x1b[1;31mDebian GNU/Linux\x1b[0m \x1b[1;37m(StrataOS v1.0.0 "Bedrock")\x1b[0m \x1b[90m(Linux 7.3.4-unkernel, tty /dev/pts/${pty.pts})\x1b[0m\r\n` +
-          `\x1b[90mType \x1b[1;31mstratafetch\x1b[90m for live system telemetry or \x1b[36mstrataget --help\x1b[90m for WASM packages.\x1b[0m\r\n\r\n`
+        `\x1b[1;36mUbuntu 26.04 LTS\x1b[0m \x1b[1;37m(StrataOS 64-Bit Wayland • LXQt 2.3)\x1b[0m \x1b[90m(Linux 7.3.4-unkernel, tty /dev/pts/${pty.pts})\x1b[0m\r\n` +
+          `\x1b[90mType \x1b[1;36mstratafetch\x1b[90m for live telemetry, \x1b[36mstrata --help\x1b[90m, or \x1b[36mstrataget --help\x1b[90m.\x1b[0m\r\n\r\n`
       )
       enqueueChunk(banner)
 
@@ -669,8 +682,76 @@ echo "13.0 (StrataOS Bedrock)" > /etc/debian_version
   }
 
   // ============================================================================
-  // strataget Package Manager Engine (CLI + GUI Single Source of Truth)
+  // strata CLI + strataget Package Manager Engine (CLI + GUI Single Source of Truth)
   // ============================================================================
+
+  private async handleStrataCliFromGuest(ctx: HostCommandContext): Promise<number> {
+    const writer = ctx.stdout.getWriter()
+    const errWriter = ctx.stderr.getWriter()
+    const writeOut = async (text: string) => {
+      try {
+        await writer.write(text)
+      } catch {
+        // ignore
+      }
+    }
+    const writeErr = async (text: string) => {
+      try {
+        await errWriter.write(text)
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      const args = [...ctx.args]
+      if (args.includes('--unlock')) {
+        await writeOut(
+          `\x1b[38;2;56;189;248m[strata]\x1b[0m Authenticating StrataOS Owner Session -> /api/admin/login...\n`
+        )
+        this.notifyAppAction({ type: 'admin-unlock', pkgId: 'strata-admin' })
+        return 0
+      }
+
+      const subcmd = args[0] ?? '--help'
+      if (subcmd === '--version' || subcmd === '-v' || subcmd === 'version') {
+        await writeOut(
+          `\x1b[1;36mstrata\x1b[0m 26.04.0 (Ubuntu 26.04 LTS • 64-Bit Wayland + LXQt 2.3 • unkernel Linux 7.3.4)\n`
+        )
+        return 0
+      }
+
+      if (subcmd === 'status' || subcmd === 'info') {
+        await writeOut(
+          `\x1b[1;36mStrataOS 64-Bit Wayland Runtime\x1b[0m\n` +
+            `  Distro:   Ubuntu 26.04 LTS (Resolute Raccoon)\n` +
+            `  Shell:    LXQt 2.3 Graphite + labwc Wayland + Neo UI\n` +
+            `  Isolation: ${globalThis.crossOriginIsolated ? 'COOP/COEP Enabled (SAB)' : 'Isolated Fallback'}\n`
+        )
+        return 0
+      }
+
+      if (subcmd === 'help' || subcmd === '--help' || subcmd === '-h') {
+        await writeOut(
+          `\x1b[1;36mstrata\x1b[0m — StrataOS System Utility\n\n` +
+            `Usage: strata [command]\n` +
+            `  status      Display 64-bit runtime & isolation telemetry\n` +
+            `  --version   Print StrataOS distribution version\n`
+        )
+        return 0
+      }
+
+      await writeErr(`strata: unknown option '${subcmd}'. Run 'strata --help'.\n`)
+      return 1
+    } finally {
+      try {
+        writer.releaseLock()
+        errWriter.releaseLock()
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   private async handleStratagetCommandFromGuest(ctx: HostCommandContext): Promise<number> {
     const writer = ctx.stdout.getWriter()
@@ -1489,7 +1570,11 @@ done
   }
 
   onAppAction(
-    cb: (action: { type: 'launch' | 'close'; pkgId: string; args?: string[] }) => void
+    cb: (action: {
+      type: 'launch' | 'close' | 'admin-unlock'
+      pkgId: string
+      args?: string[]
+    }) => void
   ): void {
     this.onAppActionListeners.push(cb)
   }
@@ -1514,7 +1599,11 @@ done
     }
   }
 
-  private notifyAppAction(action: { type: 'launch' | 'close'; pkgId: string; args?: string[] }) {
+  private notifyAppAction(action: {
+    type: 'launch' | 'close' | 'admin-unlock'
+    pkgId: string
+    args?: string[]
+  }) {
     for (const cb of this.onAppActionListeners) {
       try {
         cb(action)

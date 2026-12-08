@@ -1,5 +1,5 @@
 import { Maximize2, Minimize2, Minus, Pin, X } from 'lucide-react'
-import React, { memo, useCallback, useRef } from 'react'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ByteScope } from '../apps/Extras/ByteScope'
 import { StrataPaint93 } from '../apps/Extras/StrataPaint93'
 import { TermArcade } from '../apps/Extras/TermArcade'
@@ -17,6 +17,7 @@ import {
   getPanelHeight,
   getWorkArea,
   PANEL_MARGIN,
+  TOP_BAR_HEIGHT,
   useOsStore,
   type SnapZone,
   type WindowInstance,
@@ -86,7 +87,7 @@ const WindowContent: React.FC<{ win: WindowInstance }> = memo(({ win }) => {
 })
 WindowContent.displayName = 'WindowContent'
 
-const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
+const DesktopWindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
   const win = useOsStore((s) => s.windows[windowId])
   const activeWorkspace = useOsStore((s) => s.activeWorkspace)
   const isFocused = useOsStore((s) => s.focusedWindowId === windowId)
@@ -120,8 +121,8 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
 
       const vw = window.innerWidth
       const vh = window.innerHeight
-      const topLimit = panelPosition === 'top' ? panelH + PANEL_MARGIN : 0
-      const bottomLimit = panelPosition === 'bottom' ? vh - panelH - 36 : vh - 36
+      const topLimit = TOP_BAR_HEIGHT
+      const bottomLimit = vh - panelH - 36
 
       let startX = win.x
       let startY = win.y
@@ -215,7 +216,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
       window.addEventListener('pointermove', onPointerMove)
       window.addEventListener('pointerup', onPointerUp)
     },
-    [win, windowId, panelPosition, panelH, wobblyWindows, focusWindow, commitWindowBounds, setActiveSnapPreview]
+    [win, windowId, panelH, wobblyWindows, focusWindow, commitWindowBounds, setActiveSnapPreview]
   )
 
   const handleResizeStart = useCallback(
@@ -228,7 +229,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
       const el = frameRef.current
       if (!el) return
 
-      const topLimit = panelPosition === 'top' ? panelH + PANEL_MARGIN : 0
+      const topLimit = TOP_BAR_HEIGHT
       const startX = win.x
       const startY = win.y
       const startW = win.width
@@ -299,7 +300,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
       window.addEventListener('pointermove', onPointerMove)
       window.addEventListener('pointerup', onPointerUp)
     },
-    [win, windowId, panelPosition, panelH, focusWindow, commitWindowBounds]
+    [win, windowId, focusWindow, commitWindowBounds]
   )
 
   if (!win) return null
@@ -309,7 +310,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
 
   const maxArea = getWorkArea(panelPosition, true, panelStyle)
   const renderX = win.isMaximized ? maxArea.x : win.x
-  const renderY = win.isMaximized ? maxArea.y : win.y
+  const renderY = win.isMaximized ? maxArea.y : Math.max(TOP_BAR_HEIGHT, win.y)
   const renderW = win.isMaximized ? maxArea.width : win.width
   const renderH = win.isMaximized ? maxArea.height : win.height
 
@@ -330,7 +331,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
         display: isVisible ? 'flex' : 'none',
         opacity: peekDesktop ? 0.08 : 1,
         pointerEvents: peekDesktop ? 'none' : 'auto',
-        borderRadius: win.isMaximized ? '0px' : 'var(--kwin-radius)',
+        borderRadius: win.isMaximized ? '0px' : '12px',
       }}
       className={`fixed top-0 left-0 flex-col overflow-hidden strata-window-surface transition-opacity duration-120 ${
         isFocused ? 'kwin-shadow-active' : 'kwin-shadow'
@@ -346,20 +347,24 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
           />
         ))}
 
-      {/* KWin Breeze 34px Title Bar: App Icon Left | Centered Title | Pin, Min, Max, Close Right */}
+      {/* Neo Frosted Glass 36px Title Bar */}
       <div
         onPointerDown={handleDragStart}
         onDoubleClick={() => toggleMaximizeWindow(windowId)}
-        className={`grid h-[34px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b px-2.5 select-none cursor-default ${
-          isFocused ? 'breeze-header' : 'breeze-header-inactive'
+        className={`grid h-9 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-white/[0.08] px-3 select-none cursor-default ${
+          isFocused
+            ? 'bg-[#27272A]/92 text-zinc-100'
+            : 'bg-[#1F1F1F]/88 text-zinc-400'
         }`}
       >
         {/* Left: App Icon + optional WASM chip */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <AppIcon
             name={win.icon}
             appId={win.appId}
-            className={`h-3.5 w-3.5 shrink-0 ${isFocused ? 'plasma-accent-text' : 'opacity-70'}`}
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isFocused ? 'text-[#38BDF8]' : 'opacity-70'
+            }`}
           />
           {win.wasmPkgId && (
             <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1 py-0.2 font-mono text-[9px] text-emerald-400">
@@ -368,23 +373,23 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
           )}
         </div>
 
-        {/* Center: Breeze Window Title */}
+        {/* Center: Window Title */}
         <div className="max-w-[320px] truncate px-2 text-center text-xs font-medium tracking-tight">
           {win.title}
         </div>
 
         {/* Right: Keep Above (Pin), Minimize, Maximize, Close */}
-        <div className="flex items-center justify-end gap-0.5">
+        <div className="flex items-center justify-end gap-1">
           <button
             type="button"
             onClick={() => toggleKeepAbove(windowId)}
             title={win.keepAbove ? 'Unpin (Normal Layer)' : 'Keep Above Others'}
             aria-label={win.keepAbove ? 'Unpin window' : 'Keep window above others'}
             aria-pressed={Boolean(win.keepAbove)}
-            className={`flex h-6 w-6 items-center justify-center rounded-full transition cursor-pointer ${
+            className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer ${
               win.keepAbove
-                ? 'plasma-accent-fill'
-                : 'text-[var(--breeze-text-muted)] hover:bg-[var(--breeze-hover)] hover:text-[var(--breeze-text)]'
+                ? 'bg-[#38BDF8]/25 text-[#38BDF8] border border-[#38BDF8]/40'
+                : 'text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100'
             }`}
           >
             <Pin className="h-3 w-3" aria-hidden="true" />
@@ -394,7 +399,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
             onClick={() => toggleMinimizeWindow(windowId)}
             title="Minimize"
             aria-label="Minimize window"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--breeze-text-muted)] hover:bg-[var(--breeze-hover)] hover:text-[var(--breeze-text)] transition cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 transition cursor-pointer"
           >
             <Minus className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -403,7 +408,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
             onClick={() => toggleMaximizeWindow(windowId)}
             title={win.isMaximized ? 'Restore' : 'Maximize'}
             aria-label={win.isMaximized ? 'Restore window' : 'Maximize window'}
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--breeze-text-muted)] hover:bg-[var(--breeze-hover)] hover:text-[var(--breeze-text)] transition cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 transition cursor-pointer"
           >
             {win.isMaximized ? (
               <Minimize2 className="h-3 w-3" aria-hidden="true" />
@@ -416,7 +421,7 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
             onClick={() => closeWindow(windowId)}
             title="Close Window"
             aria-label="Close window"
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--breeze-text-muted)] hover:bg-[#da4453] hover:text-white transition cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/80 hover:text-white transition cursor-pointer"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -430,7 +435,130 @@ const WindowFrame: React.FC<{ windowId: string }> = memo(({ windowId }) => {
     </div>
   )
 })
-WindowFrame.displayName = 'WindowFrame'
+DesktopWindowFrame.displayName = 'DesktopWindowFrame'
+
+/**
+ * Mobile Auto-Maximized Tabbed Window View (`<768px`)
+ *
+ * Replaces overlapping free-floating windows on phones with a clean, full-bleed
+ * tabbed shell anchored between the `32px` Top Status Bar and the Mobile Touch Bar / Dock.
+ * Every tab & window control button is strictly `>= 44×44px` while preserving live DOM state
+ * (`display: none` on background tabs).
+ */
+const MobileTabbedWindowView: React.FC = () => {
+  const windowOrder = useOsStore((s) => s.windowOrder)
+  const windows = useOsStore((s) => s.windows)
+  const activeWorkspace = useOsStore((s) => s.activeWorkspace)
+  const focusedWindowId = useOsStore((s) => s.focusedWindowId)
+  const focusWindow = useOsStore((s) => s.focusWindow)
+  const toggleMinimizeWindow = useOsStore((s) => s.toggleMinimizeWindow)
+  const closeWindow = useOsStore((s) => s.closeWindow)
+
+  const visibleWins = useMemo(
+    () =>
+      windowOrder
+        .map((id) => windows[id])
+        .filter(
+          (w): w is WindowInstance =>
+            Boolean(w) && w.workspace === activeWorkspace && !w.isMinimized
+        ),
+    [windowOrder, windows, activeWorkspace]
+  )
+
+  if (visibleWins.length === 0) return null
+
+  const activeWin =
+    visibleWins.find((w) => w.id === focusedWindowId) ??
+    visibleWins[visibleWins.length - 1]
+
+  return (
+    <section
+      id="neo-mobile-tabbed-windows"
+      aria-label="Active Applications"
+      className="fixed top-8 bottom-[128px] left-0 right-0 z-[8200] flex flex-col overflow-hidden border-b border-white/[0.08] bg-[#27272A]/90 backdrop-blur-[16px]"
+    >
+      {/* 48px Mobile Tab Strip (every control >= 44x44px) */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.08] bg-[#1F1F1F]/90 px-1.5">
+        <div
+          role="tablist"
+          className="flex flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {visibleWins.map((win) => {
+            const isActive = win.id === activeWin.id
+            return (
+              <button
+                key={win.id}
+                id={`mobile-win-tab-${win.appId}`}
+                role="tab"
+                type="button"
+                aria-selected={isActive}
+                onClick={() => focusWindow(win.id)}
+                className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition cursor-pointer ${
+                  isActive
+                    ? 'border-[#38BDF8]/50 bg-[#38BDF8]/15 text-[#38BDF8]'
+                    : 'border-white/[0.08] bg-[#27272A]/75 text-zinc-300'
+                }`}
+              >
+                <AppIcon
+                  name={win.icon}
+                  appId={win.appId}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span className="max-w-[120px] truncate">{win.title}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Minimize to Ubuntu 26.04 Wayland Desktop + Close Active Tab */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            id="btn-mobile-win-minimize"
+            type="button"
+            aria-label="Minimize window to Ubuntu 26.04 Wayland Desktop"
+            title="Show Ubuntu 26.04 Wayland Desktop"
+            onClick={() => toggleMinimizeWindow(activeWin.id)}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#27272A]/85 text-zinc-300 active:bg-white/15 cursor-pointer"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+          <button
+            id="btn-mobile-win-close"
+            type="button"
+            aria-label="Close active window"
+            title="Close Window"
+            onClick={() => closeWindow(activeWin.id)}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#27272A]/85 text-rose-300 active:bg-rose-500/30 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Preserve live DOM/WebGL/PTY state across all open windows */}
+      <div className="relative flex-1 overflow-hidden strata-window-container">
+        {windowOrder.map((winId) => {
+          const win = windows[winId]
+          if (!win) return null
+          const isCurrent =
+            win.workspace === activeWorkspace &&
+            !win.isMinimized &&
+            win.id === activeWin.id
+          return (
+            <div
+              key={win.id}
+              data-mobile-window-id={win.id}
+              style={{ display: isCurrent ? 'block' : 'none' }}
+              className="h-full w-full overflow-hidden"
+            >
+              <WindowContent win={win} />
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
 
 export const WindowManager: React.FC = () => {
   const windowOrder = useOsStore((s) => s.windowOrder)
@@ -438,11 +566,31 @@ export const WindowManager: React.FC = () => {
   const panelPosition = useOsStore((s) => s.settings.panelPosition)
   const panelStyle = useOsStore((s) => s.settings.panelStyle)
 
-  const snapArea = getWorkArea(panelPosition, activeSnapPreview === 'maximize', panelStyle)
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  )
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsMobileViewport(window.innerWidth < 768)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  if (isMobileViewport) {
+    return <MobileTabbedWindowView />
+  }
+
+  const snapArea = getWorkArea(
+    panelPosition,
+    activeSnapPreview === 'maximize',
+    panelStyle
+  )
 
   return (
     <>
-      {/* KWin Edge-Snapping Visual Preview Overlay */}
+      {/* Edge-Snapping Visual Preview Overlay */}
       {activeSnapPreview && (
         <div
           style={{
@@ -458,15 +606,15 @@ export const WindowManager: React.FC = () => {
               activeSnapPreview === 'maximize'
                 ? `${snapArea.width}px`
                 : `${Math.floor(snapArea.width / 2) - 10}px`,
-            borderColor: 'var(--plasma-accent)',
-            backgroundColor: 'color-mix(in srgb, var(--plasma-accent) 18%, transparent)',
+            borderColor: '#38BDF8',
+            backgroundColor: 'rgba(56, 189, 248, 0.16)',
           }}
           className="pointer-events-none fixed z-[8100] rounded-xl border-2 transition-all duration-100"
         />
       )}
 
       {windowOrder.map((winId) => (
-        <WindowFrame key={winId} windowId={winId} />
+        <DesktopWindowFrame key={winId} windowId={winId} />
       ))}
     </>
   )

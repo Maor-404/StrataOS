@@ -1,0 +1,26 @@
+{
+  "name": "StrataOS — 64-Bit Wayland Web OS",
+  "short_name": "StrataOS",
+  "description": "64-Bit Ubuntu 26.04 + LXQt 2.3 Wayland WebGPU OS with Rust WASM Supervisor & Polyglot Wasm Workers",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1F1F1F",
+  "theme_color": "#1F1F1F",
+  "categories": ["utilities", "developer", "productivity"],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/og-preview.png",
+      "sizes": "1280x640",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

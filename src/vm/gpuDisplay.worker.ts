@@ -1,9 +1,9 @@
 /**
  * Dedicated Display Render Worker (`OffscreenCanvas` + WebGPU Blitter + 2D ImageBitmap Fallback)
  *
- * Receives X11 framebuffer frames via a SharedArrayBuffer ring (or transferred ArrayBuffer)
- * and blits them at 60fps completely off the main thread so mouse/keyboard input stays
- * zero-jank even under heavy CheerpX JIT compilation.
+ * Receives framebuffer frames via a SharedArrayBuffer ring with dirty scanline bounds
+ * (or transferred ArrayBuffer) and blits them completely off the main thread at VSync or
+ * uncapped 120Hz+ pacing.
  */
 
 export type DisplayBackend = 'initializing' | 'webgpu' | '2d-imagebitmap'
@@ -20,9 +20,9 @@ export interface GpuDisplayTelemetry {
 
 interface GpuQueueLike {
   writeTexture(
-    destination: { texture: unknown },
+    destination: { texture: unknown; origin?: { x?: number; y?: number; z?: number } },
     data: ArrayBufferView,
-    dataLayout: { bytesPerRow: number; rowsPerImage?: number },
+    dataLayout: { offset?: number; bytesPerRow: number; rowsPerImage?: number },
     size: { width: number; height: number; depthOrArrayLayers?: number }
   ): void
   submit(commandBuffers: unknown[]): void
@@ -142,6 +142,10 @@ type WorkerMessage =
       type: 'frame'
     }
   | {
+      type: 'setFramePacing'
+      uncapped: boolean
+    }
+  | {
       type: 'frameBuffer'
       width: number
       height: number
@@ -157,15 +161,18 @@ let fbHeight = 768
 let backend: DisplayBackend = 'initializing'
 let adapterName = ''
 
-// SharedArrayBuffer zero-copy frame transport
+// SharedArrayBuffer zero-copy frame transport (ctrl: [seq, dirtyY0, dirtyY1, reserved])
 let ctrlView: Int32Array | null = null
 let sharedPixelsView: Uint8ClampedArray | null = null
 let lastRenderedSeq = 0
 
 // Single reusable non-shared scratch buffer (WebGPU writeTexture & ImageData disallow SAB views)
-let uploadScratch = new Uint8ClampedArray(0)
-let alignedScratch = new Uint8ClampedArray(0)
+let uploadScratch = new Uint8ClampedArray(new ArrayBuffer(0))
+let alignedScratch = new Uint8ClampedArray(new ArrayBuffer(0))
+let reusableImageData: ImageData | null = null
 let hasPendingTransferFrame = false
+let pendingDirtyY0 = 0
+let pendingDirtyY1 = 767
 
 // WebGPU objects
 let gpuDevice: GpuDeviceLike | null = null
@@ -180,13 +187,24 @@ let gpuBindGroup: unknown = null
 let ctx2d: OffscreenCanvasRenderingContext2D | null = null
 let blit2dInFlight = false
 
-// Telemetry counters
+// Telemetry counters & pacing
 let framesRendered = 0
 let fpsWindowCount = 0
 let fpsWindowStart = performance.now()
 let currentFps = 0
+let lastHeartbeatMs = 0
+let framePacingUncapped = false
+let uncappedPending = false
 let rafId: number | null = null
 let disposed = false
+
+const uncappedChannel = new MessageChannel()
+uncappedChannel.port1.onmessage = () => {
+  uncappedPending = false
+  if (!disposed) {
+    renderTick()
+  }
+}
 
 function emitTelemetry(): void {
   const snapshot: GpuDisplayTelemetry = {
@@ -244,7 +262,9 @@ async function initWebGpu(offscreen: OffscreenCanvas): Promise<boolean> {
       adapter.isFallbackAdapter ||
       adapter.info?.isFallbackAdapter ||
       desc.includes('swiftshader') ||
-      desc.includes('llvmpipe')
+      desc.includes('llvmpipe') ||
+      desc.includes('software') ||
+      desc.includes('microsoft basic render')
     ) {
       return false
     }
@@ -331,18 +351,23 @@ function syncBuffers(
 
   const byteLen = fbWidth * fbHeight * 4
   if (uploadScratch.byteLength !== byteLen) {
-    uploadScratch = new Uint8ClampedArray(byteLen)
+    uploadScratch = new Uint8ClampedArray(new ArrayBuffer(byteLen))
+    reusableImageData = new ImageData(uploadScratch, fbWidth, fbHeight)
+  } else if (!reusableImageData || reusableImageData.width !== fbWidth || reusableImageData.height !== fbHeight) {
+    reusableImageData = new ImageData(uploadScratch, fbWidth, fbHeight)
   }
+  pendingDirtyY0 = 0
+  pendingDirtyY1 = Math.max(0, fbHeight - 1)
 
   const rowBytes = fbWidth * 4
   const alignedRowBytes = Math.ceil(rowBytes / 256) * 256
   if (alignedRowBytes !== rowBytes) {
     const alignedTotal = alignedRowBytes * fbHeight
     if (alignedScratch.byteLength !== alignedTotal) {
-      alignedScratch = new Uint8ClampedArray(alignedTotal)
+      alignedScratch = new Uint8ClampedArray(new ArrayBuffer(alignedTotal))
     }
   } else if (alignedScratch.byteLength !== 0) {
-    alignedScratch = new Uint8ClampedArray(0)
+    alignedScratch = new Uint8ClampedArray(new ArrayBuffer(0))
   }
 
   if (sharedCtrl && sharedPixels && sharedPixels.byteLength >= byteLen) {
@@ -377,31 +402,43 @@ function recordFrameTiming(): void {
   } else if (framesRendered === 1) {
     emitTelemetry()
   }
+  if (now - lastHeartbeatMs >= 1000) {
+    lastHeartbeatMs = now
+    self.postMessage({ type: 'heartbeat', timestampMs: now })
+  }
 }
 
-function blitWebGpu(): void {
+function blitWebGpu(dirtyY0: number, dirtyY1: number): void {
   if (!gpuDevice || !gpuCtx || !gpuTexture || !gpuPipeline || !gpuBindGroup) return
 
+  const y0 = Math.max(0, Math.min(dirtyY0, fbHeight - 1))
+  const y1 = Math.max(y0, Math.min(dirtyY1, fbHeight - 1))
+  const dirtyH = y1 - y0 + 1
   const rowBytes = fbWidth * 4
   const alignedRowBytes = Math.ceil(rowBytes / 256) * 256
-  let srcData = uploadScratch
-  if (alignedRowBytes !== rowBytes) {
-    for (let y = 0; y < fbHeight; y++) {
+
+  if (alignedRowBytes === rowBytes) {
+    gpuDevice.queue.writeTexture(
+      { texture: gpuTexture, origin: { x: 0, y: y0, z: 0 } },
+      uploadScratch,
+      { offset: y0 * rowBytes, bytesPerRow: rowBytes, rowsPerImage: dirtyH },
+      { width: fbWidth, height: dirtyH, depthOrArrayLayers: 1 }
+    )
+  } else {
+    for (let y = y0; y <= y1; y++) {
       const srcOff = y * rowBytes
       alignedScratch.set(
         uploadScratch.subarray(srcOff, srcOff + rowBytes),
-        y * alignedRowBytes
+        (y - y0) * alignedRowBytes
       )
     }
-    srcData = alignedScratch
+    gpuDevice.queue.writeTexture(
+      { texture: gpuTexture, origin: { x: 0, y: y0, z: 0 } },
+      alignedScratch,
+      { bytesPerRow: alignedRowBytes, rowsPerImage: dirtyH },
+      { width: fbWidth, height: dirtyH, depthOrArrayLayers: 1 }
+    )
   }
-
-  gpuDevice.queue.writeTexture(
-    { texture: gpuTexture },
-    srcData,
-    { bytesPerRow: alignedRowBytes, rowsPerImage: fbHeight },
-    { width: fbWidth, height: fbHeight, depthOrArrayLayers: 1 }
-  )
 
   const currentView = gpuCtx.getCurrentTexture().createView()
   const encoder = gpuDevice.createCommandEncoder()
@@ -409,7 +446,7 @@ function blitWebGpu(): void {
     colorAttachments: [
       {
         view: currentView,
-        clearValue: { r: 0.05, g: 0.07, b: 0.09, a: 1.0 },
+        clearValue: { r: 0.122, g: 0.122, b: 0.122, a: 1.0 },
         loadOp: 'clear',
         storeOp: 'store',
       },
@@ -423,13 +460,21 @@ function blitWebGpu(): void {
   recordFrameTiming()
 }
 
-function blit2dImageBitmap(): void {
-  if (!ctx2d || !canvas || blit2dInFlight) return
+function blit2dImageBitmap(dirtyY0: number, dirtyY1: number): void {
+  if (!ctx2d || !canvas || !reusableImageData || blit2dInFlight) return
   blit2dInFlight = true
-  const frameCopy = new Uint8ClampedArray(uploadScratch)
-  const imageData = new ImageData(frameCopy, fbWidth, fbHeight)
+  const y0 = Math.max(0, Math.min(dirtyY0, fbHeight - 1))
+  const y1 = Math.max(y0, Math.min(dirtyY1, fbHeight - 1))
+  const dirtyH = y1 - y0 + 1
 
-  void createImageBitmap(imageData)
+  if (canvas.width === fbWidth && canvas.height === fbHeight) {
+    ctx2d.putImageData(reusableImageData, 0, 0, 0, y0, fbWidth, dirtyH)
+    recordFrameTiming()
+    blit2dInFlight = false
+    return
+  }
+
+  void createImageBitmap(reusableImageData)
     .then((bitmap) => {
       if (!disposed && ctx2d && canvas) {
         ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
@@ -438,8 +483,8 @@ function blit2dImageBitmap(): void {
       bitmap.close()
     })
     .catch(() => {
-      if (!disposed && ctx2d) {
-        ctx2d.putImageData(imageData, 0, 0)
+      if (!disposed && ctx2d && reusableImageData) {
+        ctx2d.putImageData(reusableImageData, 0, 0, 0, y0, fbWidth, dirtyH)
         recordFrameTiming()
       }
     })
@@ -448,34 +493,66 @@ function blit2dImageBitmap(): void {
     })
 }
 
+function scheduleNextTick(activeWork: boolean): void {
+  if (disposed) return
+  if (framePacingUncapped && activeWork) {
+    if (!uncappedPending) {
+      uncappedPending = true
+      uncappedChannel.port2.postMessage(null)
+    }
+    return
+  }
+  if (rafId === null) {
+    rafId = self.requestAnimationFrame(() => {
+      rafId = null
+      renderTick()
+    })
+  }
+}
+
 function renderTick(): void {
   if (disposed) return
 
   let needsBlit = false
+  let dirtyY0 = 0
+  let dirtyY1 = Math.max(0, fbHeight - 1)
 
   if (ctrlView && sharedPixelsView) {
     const seq = Atomics.load(ctrlView, 0)
     if (seq !== lastRenderedSeq) {
+      dirtyY0 = Math.max(0, Math.min(Atomics.load(ctrlView, 1), fbHeight - 1))
+      dirtyY1 = Math.max(dirtyY0, Math.min(Atomics.load(ctrlView, 2), fbHeight - 1))
+      Atomics.store(ctrlView, 3, 0)
       lastRenderedSeq = seq
       if (uploadScratch.byteLength === sharedPixelsView.byteLength) {
-        uploadScratch.set(sharedPixelsView)
+        const startByte = dirtyY0 * fbWidth * 4
+        const endByte = (dirtyY1 + 1) * fbWidth * 4
+        uploadScratch.set(sharedPixelsView.subarray(startByte, endByte), startByte)
         needsBlit = true
       }
     }
   } else if (hasPendingTransferFrame) {
     hasPendingTransferFrame = false
+    dirtyY0 = pendingDirtyY0
+    dirtyY1 = pendingDirtyY1
     needsBlit = true
   }
 
   if (needsBlit) {
     if (backend === 'webgpu') {
-      blitWebGpu()
+      blitWebGpu(dirtyY0, dirtyY1)
     } else if (backend === '2d-imagebitmap') {
-      blit2dImageBitmap()
+      blit2dImageBitmap(dirtyY0, dirtyY1)
+    }
+  } else {
+    const now = performance.now()
+    if (now - lastHeartbeatMs >= 1000) {
+      lastHeartbeatMs = now
+      self.postMessage({ type: 'heartbeat', timestampMs: now })
     }
   }
 
-  rafId = self.requestAnimationFrame(renderTick)
+  scheduleNextTick(needsBlit)
 }
 
 self.onmessage = (event: MessageEvent<WorkerMessage>) => {
@@ -495,13 +572,14 @@ self.onmessage = (event: MessageEvent<WorkerMessage>) => {
         backend = '2d-imagebitmap'
       }
       emitTelemetry()
-      if (rafId === null) {
-        rafId = self.requestAnimationFrame(renderTick)
-      }
+      scheduleNextTick(true)
     })
   } else if (msg.type === 'resize') {
     syncBuffers(msg.width, msg.height, msg.sharedCtrl, msg.sharedPixels)
     emitTelemetry()
+  } else if (msg.type === 'setFramePacing') {
+    framePacingUncapped = Boolean(msg.uncapped)
+    scheduleNextTick(framePacingUncapped)
   } else if (msg.type === 'frameBuffer') {
     if (msg.width !== fbWidth || msg.height !== fbHeight) {
       syncBuffers(msg.width, msg.height, null, null)
@@ -509,10 +587,14 @@ self.onmessage = (event: MessageEvent<WorkerMessage>) => {
     const incoming = new Uint8ClampedArray(msg.buffer)
     if (incoming.byteLength === uploadScratch.byteLength) {
       uploadScratch.set(incoming)
+      pendingDirtyY0 = 0
+      pendingDirtyY1 = Math.max(0, fbHeight - 1)
       hasPendingTransferFrame = true
+      scheduleNextTick(true)
     }
   } else if (msg.type === 'dispose') {
     disposed = true
+    uncappedPending = false
     if (rafId !== null) {
       self.cancelAnimationFrame(rafId)
       rafId = null
@@ -523,5 +605,6 @@ self.onmessage = (event: MessageEvent<WorkerMessage>) => {
     gpuDevice = null
     gpuCtx = null
     ctx2d = null
+    reusableImageData = null
   }
 }

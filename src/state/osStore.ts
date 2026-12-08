@@ -48,27 +48,27 @@ export interface GlobalThemePreset {
 }
 
 export const GLOBAL_THEMES: Record<GlobalThemeId, GlobalThemePreset> = {
-  'debian-crimson': {
-    id: 'debian-crimson',
-    name: 'Debian Crimson',
-    tagline: 'Signature warm slate + Debian Ruby Red (#d70a53)',
-    theme: 'dark',
-    accentColor: 'rose',
-    accentHex: '#d70a53',
-    wallpaper: 'debian-swirl',
-    baseHex: '#161317',
-    windowHex: '#1e1a20',
-  },
   'strata-obsidian': {
     id: 'strata-obsidian',
-    name: 'Strata Obsidian',
-    tagline: 'Obsidian titanium + Ice Blue (#38bdf8) floating pill',
+    name: 'Strata Neo (#1F1F1F)',
+    tagline: 'Retro Black (#1F1F1F) + #27272A/85 frosted glass + Sky (#38BDF8)',
     theme: 'dark',
     accentColor: 'sky',
     accentHex: '#38bdf8',
     wallpaper: 'obsidian-grid',
-    baseHex: '#0b0d10',
-    windowHex: '#13171d',
+    baseHex: '#1f1f1f',
+    windowHex: '#27272a',
+  },
+  'debian-crimson': {
+    id: 'debian-crimson',
+    name: 'Debian Crimson',
+    tagline: 'Retro Black (#1F1F1F) + Debian Ruby accent',
+    theme: 'dark',
+    accentColor: 'rose',
+    accentHex: '#d70a53',
+    wallpaper: 'debian-swirl',
+    baseHex: '#1f1f1f',
+    windowHex: '#27272a',
   },
   'lxqt-frost': {
     id: 'lxqt-frost',
@@ -165,31 +165,32 @@ export interface PlasmoidInstance {
   data?: { text?: string; analog?: boolean; apps?: AppId[] }
 }
 
-/** Plasma/LXQt panel geometry (px) shared by panel, window manager & snapping */
-export const PANEL_HEIGHT = 44
-export const LXQT_PANEL_HEIGHT = 32
-export const PANEL_MARGIN = 6
+/** Neo Interface top status bar (32px) + floating dock clearance */
+export const TOP_BAR_HEIGHT = 32
+export const PANEL_HEIGHT = 64
+export const LXQT_PANEL_HEIGHT = 56
+export const PANEL_MARGIN = 8
 
 export function getPanelHeight(style: PanelStyle = 'floating'): number {
   return style === 'lxqt-compact' ? LXQT_PANEL_HEIGHT : PANEL_HEIGHT
 }
 
-/** Usable desktop work area. When `flush` or `lxqt-compact`, the panel sits flush against the edge. */
+/** Usable desktop work area between the 32px top status bar and centered floating bottom dock. */
 export function getWorkArea(
-  position: PanelPosition,
-  flush: boolean,
+  _position: PanelPosition = 'bottom',
+  flush = false,
   panelStyle: PanelStyle = 'floating'
 ) {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const h = getPanelHeight(panelStyle)
-  const isEdgeFlush = flush || panelStyle === 'lxqt-compact'
-  const reserved = isEdgeFlush ? h : h + PANEL_MARGIN * 2
+  const dockReserve = getPanelHeight(panelStyle)
+  const topY = TOP_BAR_HEIGHT
+  const bottomPad = flush ? dockReserve : dockReserve + PANEL_MARGIN
   return {
     x: 0,
-    y: position === 'top' ? reserved : 0,
+    y: topY,
     width: vw,
-    height: vh - reserved,
+    height: Math.max(240, vh - topY - bottomPad),
   }
 }
 
@@ -308,7 +309,7 @@ export const NATIVE_APPS: Record<NativeAppId, NativeAppMeta> = {
   code: {
     id: 'code',
     name: 'Strata Code',
-    subtitle: 'Lightweight CodeMirror 6 Buffer Editor',
+    subtitle: 'Polyglot Python / C / C++ / Lua Wasm IDE',
     icon: 'Code2',
     category: 'Developer',
     defaultWidth: 860,
@@ -351,16 +352,16 @@ interface PersistedPreferences {
 }
 
 const DEFAULT_SETTINGS: OsSettings = {
-  wallpaper: STRATA_CONFIG.defaultTheme.wallpaper,
-  accentColor: STRATA_CONFIG.defaultTheme.accentColor,
+  wallpaper: 'obsidian-grid',
+  accentColor: 'sky',
   performanceMode: false,
   featherMode: false,
   terminalFontSize: 13,
   showKernelTimestamps: true,
   webgpuWallpaperEnabled: false,
-  globalTheme: 'debian-crimson',
+  globalTheme: 'strata-obsidian',
   theme: 'dark',
-  accentHex: '#d70a53',
+  accentHex: '#38bdf8',
   wobblyWindows: false,
   panelPosition: 'bottom',
   panelStyle: 'floating',
@@ -438,6 +439,41 @@ export interface OsState {
   updateNvram: (partial: Partial<UefiNvramSettings>) => void
   resetNvram: () => void
 
+  // Rust WASM Supervisor & 120Hz+ Frame Pacing
+  runtimeTier: 'Desktop120Hz' | 'MobileTouch' | 'SchoolSafe'
+  ramCapMiB: number
+  opfsChunkCapMiB: number
+  waylandShmPoolMiB: number
+  rootfsTarget: 'ubuntu-26.04-amd64' | 'alpine-schoolsafe'
+  uncappedFps: boolean
+  waylandProtocol: 'Wayland' | 'X11'
+  watchdogStatus: string
+  prefetchAllowed: boolean
+  simd128Active: boolean
+  supervisor: {
+    runtimeTier: 'Desktop120Hz' | 'MobileTouch' | 'SchoolSafe'
+    ramCapMiB: number
+    opfsChunkCapMiB: number
+    waylandShmPoolMiB: number
+    rootfsTarget: 'ubuntu-26.04-amd64' | 'alpine-schoolsafe'
+    watchdogStatus: string
+    prefetchAllowed: boolean
+    simd128Active: boolean
+  }
+
+  setSupervisorState: (partial: {
+    runtimeTier?: 'Desktop120Hz' | 'MobileTouch' | 'SchoolSafe'
+    ramCapMiB?: number
+    opfsChunkCapMiB?: number
+    waylandShmPoolMiB?: number
+    rootfsTarget?: 'ubuntu-26.04-amd64' | 'alpine-schoolsafe'
+    uncappedFps?: boolean
+    waylandProtocol?: 'Wayland' | 'X11'
+    watchdogStatus?: string
+    prefetchAllowed?: boolean
+    simd128Active?: boolean
+  }) => void
+  toggleUncappedFps: () => void
   setKernelStatus: (status: KernelStatus, stage: string) => void
   setWorkerLatency: (ms: number) => void
   setActiveWorkspace: (ws: 1 | 2 | 3) => void
@@ -509,41 +545,42 @@ function getInitialBootPhase(): BootPhase {
   return 'desktop'
 }
 
-const initialTerminalWindow: WindowInstance = {
-  id: 'win-terminal',
-  appId: 'terminal',
-  title: 'Strata Terminal — Debian /dev/pts/0',
-  icon: 'Terminal',
-  workspace: 1,
-  x: 84,
-  y: 44,
-  width: 820,
-  height: 520,
-  minWidth: 460,
-  minHeight: 300,
-  zIndex: 10,
-  isMinimized: false,
-  isMaximized: false,
-  snapState: null,
-}
-
 export const useOsStore = create<OsState>()(
   immer((set, get) => ({
     bootPhase: getInitialBootPhase(),
     nvram: DEFAULT_NVRAM,
 
+    runtimeTier: 'Desktop120Hz',
+    ramCapMiB: 1024,
+    opfsChunkCapMiB: 192,
+    waylandShmPoolMiB: 24,
+    rootfsTarget: 'ubuntu-26.04-amd64',
+    uncappedFps: false,
+    waylandProtocol: 'Wayland',
+    watchdogStatus: 'Healthy',
+    prefetchAllowed: true,
+    simd128Active: true,
+    supervisor: {
+      runtimeTier: 'Desktop120Hz',
+      ramCapMiB: 1024,
+      opfsChunkCapMiB: 192,
+      waylandShmPoolMiB: 24,
+      rootfsTarget: 'ubuntu-26.04-amd64',
+      watchdogStatus: 'Healthy',
+      prefetchAllowed: true,
+      simd128Active: true,
+    },
+
     kernelStatus: 'booting',
-    kernelBootStage: 'Initializing Debian WebWorker...',
+    kernelBootStage: 'Initializing StrataOS 64-Bit Kernel...',
     workerLatencyMs: 0.4,
     latencyHistory: [0.4, 0.5, 0.4, 0.3, 0.4, 0.5, 0.4, 0.4],
     bootTimeMs: 0,
 
     activeWorkspace: 1,
-    windows: {
-      [initialTerminalWindow.id]: initialTerminalWindow,
-    },
-    windowOrder: [initialTerminalWindow.id],
-    focusedWindowId: initialTerminalWindow.id,
+    windows: {},
+    windowOrder: [],
+    focusedWindowId: null,
     topZIndex: 11,
     activeSnapPreview: null,
 
@@ -667,6 +704,26 @@ export const useOsStore = create<OsState>()(
       set((state) => {
         state.nvram = { ...DEFAULT_NVRAM }
         saveNvramToIdb(state.nvram)
+      }),
+
+    setSupervisorState: (partial) =>
+      set((state) => {
+        Object.assign(state, partial)
+        state.supervisor = {
+          runtimeTier: state.runtimeTier,
+          ramCapMiB: state.ramCapMiB,
+          opfsChunkCapMiB: state.opfsChunkCapMiB,
+          waylandShmPoolMiB: state.waylandShmPoolMiB,
+          rootfsTarget: state.rootfsTarget,
+          watchdogStatus: state.watchdogStatus,
+          prefetchAllowed: state.prefetchAllowed,
+          simd128Active: state.simd128Active,
+        }
+      }),
+
+    toggleUncappedFps: () =>
+      set((state) => {
+        state.uncappedFps = !state.uncappedFps
       }),
 
     setKernelStatus: (status, stage) =>
